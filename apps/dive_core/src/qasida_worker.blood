@@ -1,0 +1,122 @@
+namespace dive_core
+
+// Full-duplex persistent stdio client for `qasida_core serve` using Blood's
+// linear `std.sys.IoChild` pipes (`std.sys.spawn_io`).
+// Eliminates ~2.5 ms subprocess spawn overhead per ROUTE/VALIDATE/CVDIFF call.
+pub linear struct QasidaWorker {
+    priv child: std.sys.IoChild
+    priv rx_buf: std.bytes.Bytes
+    priv pending: str
+}
+
+pub fn worker_spawn(bin_path: str) -> QasidaWorker needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("stdbuf")
+    cmd.args = ["-oL", bin_path.clone(), "serve"]
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts)?
+    QasidaWorker {
+        child: child,
+        rx_buf: std.bytes.Bytes.new(),
+        pending: "",
+    }
+}
+
+pub fn worker_request(mut w: QasidaWorker, line: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let wire = "${line}\n"
+    w.child.write_all(std.bytes.of_str(wire).view_of())?
+    let timeout_ns: u64 = 3000000000
+    loop (tries: u64 = 0) {
+        if w.pending.contains("\n") {
+            let nl = w.pending.find("\n") catch {
+                NotFound { .. } => 0
+            }
+            let reply = w.pending[0..nl].trim().clone()
+            let rest = w.pending[(nl + 1)..w.pending.len()].clone()
+            w.pending = rest
+            return reply
+        }
+        if tries >= 64 {
+            return ""
+        }
+        w.rx_buf.clear()
+        let n = w.child.read_stdout_within(mut w.rx_buf, timeout_ns)?
+        if n == 0 {
+            let tail = w.pending.trim().clone()
+            w.pending = ""
+            return tail
+        }
+        let chunk = w.rx_buf.to_str() catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("warn: non-UTF8 bytes from qasida_core worker")
+                ""
+            }
+        }
+        w.pending.push(chunk)
+        continue(tries + 1)
+    }
+}
+
+pub fn worker_ping(mut w: QasidaWorker) -> bool needs { std.sys.Stdio } {
+    let resp = worker_request(mut w, "PING") catch {
+        std.sys.IoError { .. } => return false
+    }
+    resp == "PONG"
+}
+
+pub fn worker_route(mut w: QasidaWorker, utterance: str) -> RouteDecision needs { std.sys.Stdio } {
+    let clean = utterance.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let resp = worker_request(mut w, "ROUTE\t${clean}") catch {
+        std.sys.IoError { .. } => return RouteDecision {
+            matched: false,
+            kind: "llm",
+            target: utterance.clone(),
+            confidence: 0,
+            reason: "worker_io_error",
+        }
+    }
+    parse_route_line(resp)
+}
+
+pub fn worker_validate(mut w: QasidaWorker, kind: str, value: str) -> SafetyVerdict needs { std.sys.Stdio } {
+    let ck = kind.replace("\t", " ").replace("\n", " ")
+    let cv = value.replace("\t", " ").replace("\n", " ")
+    let resp = worker_request(mut w, "VALIDATE\t${ck}\t${cv}") catch {
+        std.sys.IoError { .. } => return SafetyVerdict {
+            allowed: false,
+            kind: kind.clone(),
+            value: "",
+            reason: "worker_io_error",
+        }
+    }
+    parse_verdict_line(resp)
+}
+
+pub fn worker_cv_diff(mut w: QasidaWorker, pair: CvFramePair) -> Option<CvDelta> needs { std.sys.Stdio } {
+    let req = "CVDIFF\t${pair.prev_path}\t${pair.curr_path}\t${pair.prev_win}\t${pair.curr_win}"
+    let resp = worker_request(mut w, req) catch {
+        std.sys.IoError { .. } => return .None
+    }
+    parse_delta_line(resp)
+}
+
+pub fn worker_close(move w: QasidaWorker) needs { std.sys.Process, std.sys.Stdio } {
+    let QasidaWorker { child, rx_buf: _, pending: _ } = w
+    try {
+        child.write_all(std.bytes.of_str("QUIT\n").view_of())?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("warn: qasida_core worker already closed stdin")
+        }
+    }
+    child.close_stdin()
+    let _ = child.close() catch {
+        std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "" }
+    }
+}

@@ -77,10 +77,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     let cfg = dive_core.default_config()
 
     if args.len() == 0 {
-        println_out("blood-qasida-dive 0.2.0 — Hybrid Blood 0.0.28 + Qasida 3.0.1 Desktop Agent")
+        println_out("blood-qasida-dive 0.3.0 — Hybrid Blood 0.0.28 + Qasida 3.0.1 Desktop Agent")
         println_out("Usage:")
         println_out("  dive_agent doctor")
         println_out("  dive_agent pointer")
+        println_out("  dive_agent windows")
+        println_out("  dive_agent wait-for <title_substr> [max_polls]")
+        println_out("  dive_agent wait-gone <title_substr> [max_polls]")
+        println_out("  dive_agent bench [iters]")
         println_out("  dive_agent route <utterance...>")
         println_out("  dive_agent validate <kind> <value>")
         println_out("  dive_agent cv-diff <prev.pgm|ppm> <curr.pgm|ppm> [prev_win] [curr_win]")
@@ -96,7 +100,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     let cmd = args[0].clone()
     if cmd == "version" {
         let qver = dive_core.qasida_version(cfg.qasida_bin)
-        println_out("blood-qasida-dive 0.2.0 (Blood 0.0.28 + ${qver})")
+        println_out("blood-qasida-dive 0.3.0 (Blood 0.0.28 + ${qver})")
         return 0
     }
     if cmd == "doctor" {
@@ -111,6 +115,46 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         }
         println_out("POINTER unavailable (no DISPLAY or xdotool failed)")
         return 1
+    }
+    if cmd == "windows" {
+        let wins = list_windows()
+        println_out(format_ui_tree(wins.view_of()))
+        return 0
+    }
+    if cmd == "wait-for" || cmd == "wait-gone" {
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: dive_agent ${cmd} <title_substr> [max_polls]")
+            return 2
+        }
+        let needle = args[1].clone()
+        let polls: u64 = if args.len() >= 3 {
+            std.num.parse_u64(args[2]) catch {
+                std.Malformed { .. } => 20
+                std.Overflow { .. } => 20
+            }
+        } else {
+            20
+        }
+        let want_gone = cmd == "wait-gone"
+        let (ok, steps) = semantic_wait_for(needle, want_gone, polls)
+        if ok {
+            println_out("WAIT_OK mode=${cmd} target=\"${needle}\" polls=${steps}")
+            return 0
+        }
+        println_out("WAIT_TIMEOUT mode=${cmd} target=\"${needle}\" polls=${steps}")
+        return 1
+    }
+    if cmd == "bench" {
+        let iters: u64 = if args.len() >= 2 {
+            std.num.parse_u64(args[1]) catch {
+                std.Malformed { .. } => 20
+                std.Overflow { .. } => 20
+            }
+        } else {
+            20
+        }
+        run_ipc_bench(cfg, iters)
+        return 0
     }
     if cmd == "agenda-demo" {
         cmd_agenda_demo()

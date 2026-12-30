@@ -1,0 +1,121 @@
+namespace dive_ui
+
+extern service DiveGtk {
+    fn init() -> i32 = "dgtk_init"
+    fn apply_css(css: [u8]) = "dgtk_apply_css"
+    fn launch_notch(agent_bin: [u8], init_out: [u8], init_goal: [u8], init_caption: [u8], mode: i32) = "dgtk_launch_notch"
+}
+
+fn bs(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+// OLED pitch-black Dynamic Notch styling matching BUADive's notch-action.png,
+// paired with subtle OpenAI Skydive / Muse aurora accents.
+fn notch_css() -> str {
+    "#dive-pill { background-color: #050507; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 18px; padding: 0px; }
+#dive-inner { padding: 12px 16px 14px 16px; }
+.dive-goal { color: #f4f4f5; font-size: 13.5px; font-weight: 500; }
+.dive-caption { color: #ffffff; font-size: 20px; font-weight: 700; padding: 12px 8px 6px 8px; }
+.dive-stop-circle { background-image: none; background-color: #1c1c21; color: #f05a5a; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 999px; font-size: 11px; padding: 0px; min-width: 28px; min-height: 28px; box-shadow: none; }
+.dive-stop-circle:hover { background-image: none; background-color: #2f171a; color: #ff6b6b; }
+#dive-entry { background-image: none; background-color: #111116; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px; padding: 7px 12px; font-size: 12px; box-shadow: none; }
+#dive-entry:focus { border-color: #60a5fa; }
+.dive-chk { color: #d4d4d8; font-size: 11px; }
+.dive-chip { background-image: none; background-color: #18181f; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 999px; padding: 4px 11px; font-size: 11px; font-weight: 600; box-shadow: none; text-shadow: none; }
+.dive-chip:hover { background-image: none; background-color: #272732; color: #ffffff; border-color: rgba(255, 255, 255, 0.25); }
+#dive-output, #dive-output text { background-image: none; background-color: #09090d; color: #e4e4e7; font-family: monospace; font-size: 11px; padding: 6px; }
+scrolledwindow { background-color: #09090d; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 10px; }"
+}
+
+fn find_agent_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    let from_env = std.sys.Env.var("DIVE_AGENT_BIN") ?? ""
+    if !from_env.is_empty() {
+        return from_env
+    }
+    let local = "build/dive_agent"
+    let exists = std.sys.Fs.exists(local) catch {
+        std.sys.IoError { .. } => false
+    }
+    if exists {
+        return local
+    }
+    "dive_agent"
+}
+
+fn read_doctor_banner(agent_bin: str) -> str needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(agent_bin)
+        cmd.args = ["doctor"]
+        let out = std.sys.Process.run(cmd)?
+        out.stdout.trim()
+    } catch {
+        std.sys.IoError { .. } => "dive_agent not found — run `make all` or set DIVE_AGENT_BIN"
+        std.sys.Nonzero { output } => output.stdout.trim()
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    // mode: 0 = compact pill, 1 = expanded command drawer, 2 = acting showcase card
+    let mode: i32 = 0
+    let goal = "Ask Dive or steer mid-task"
+    let caption = "Ready for voice or text commands"
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--expanded" {
+            mode = 1
+            i += 1
+        } else if a == "--acting" {
+            mode = 2
+            i += 1
+        } else if a == "--goal" && i + 1 < args.len() {
+            goal = args[i + 1].clone()
+            i += 2
+        } else if a == "--caption" && i + 1 < args.len() {
+            caption = args[i + 1].clone()
+            i += 2
+        } else if a == "--help" || a == "-h" {
+            try {
+                std.sys.Stdio.write_out("dive_ui — Native Blood 0.0.28 + GTK3 Dynamic Notch & Avatar HUD\nUsage: dive_ui [--notch | --expanded | --acting] [--goal TEXT] [--caption TEXT]\n")?
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("warn: stdout write failed")
+                }
+            }
+            return 0
+        } else {
+            i += 1
+        }
+    }
+
+    provide { DiveGtk } {
+        if DiveGtk.init() == 0 {
+            std.sys.Stdio.eprintln("dive_ui: failed to initialize GTK3 (is DISPLAY set?)")
+            return 1
+        }
+
+        let agent_bin = find_agent_bin()
+        let init_text = if mode == 1 {
+            read_doctor_banner(agent_bin)
+        } else {
+            "Ready. Type a command or click Doctor / Pointer / Windows / Bench / Trace."
+        }
+
+        let css_bytes = bs(notch_css())
+        let agent_bytes = bs(agent_bin)
+        let init_bytes = bs(init_text)
+        let goal_bytes = bs(goal)
+        let caption_bytes = bs(caption)
+        DiveGtk.apply_css(css_bytes.view_of())
+        DiveGtk.launch_notch(
+            agent_bytes.view_of(),
+            init_bytes.view_of(),
+            goal_bytes.view_of(),
+            caption_bytes.view_of(),
+            mode
+        )
+    }
+    0
+}

@@ -2,6 +2,7 @@ Workspace {
     members: [
         "apps/dive_core",
         "apps/dive_agent",
+        "apps/dive_ui",
     ]
     toolchain: "0.0.28"
 }

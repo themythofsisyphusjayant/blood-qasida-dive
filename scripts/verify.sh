@@ -114,7 +114,10 @@ echo "$CONSENT_OUT" | grep -q "BLOCKED (high)"
 echo "=== 7. Pointer context (best-effort on headless DISPLAY) ==="
 "$DIVE" pointer || true
 
-echo "=== 8. Trace JSONL ==="
+echo "=== 8. v0.3.0 persistent worker IPC bench ==="
+"$DIVE" bench 20
+
+echo "=== 9. Trace JSONL ==="
 "$DIVE" trace 5
 
 echo "=== ALL HYBRID CHECKS PASSED ==="

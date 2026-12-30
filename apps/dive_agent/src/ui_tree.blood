@@ -1,0 +1,82 @@
+namespace dive_agent
+
+// Compact X11 window & control tree snapshotter inspired by BUA Dive's `buadive-uia`.
+// Uses `wmctrl -lpG` (safe argv) to enumerate live windows with short IDs (`w1`, `w2`, ...)
+// and provides semantic `wait_for` / `wait_gone` polling with zero LLM turns.
+pub struct UiWindow {
+    pub short_id: str
+    pub xid: str
+    pub workspace: str
+    pub geometry: str
+    pub title: str
+}
+
+pub fn list_windows() -> Vec<UiWindow> needs { std.sys.Process } {
+    let out: Vec<UiWindow> = []
+    let (ok, raw) = run_argv("wmctrl", ["-lG"])
+    if !ok || raw.is_empty() {
+        return out
+    }
+    let idx: u64 = 1
+    for line in raw.lines() {
+        let t = line.trim()
+        if t.is_empty() {
+            continue
+        }
+        let cols = dive_core.split_words(t)
+        if cols.len() >= 8 {
+            let xid = cols[0].clone()
+            let ws = cols[1].clone()
+            let geom = "${cols[2]},${cols[3]} ${cols[4]}x${cols[5]}"
+            let title = dive_core.join_words(cols.view_of(), 7)
+            out.push(UiWindow {
+                short_id: "w${idx}",
+                xid: xid,
+                workspace: ws,
+                geometry: geom,
+                title: title,
+            })
+            idx += 1
+        }
+    }
+    out
+}
+
+pub fn format_ui_tree(wins: [UiWindow]) -> str {
+    if wins.len() == 0 {
+        return "(no X11 windows found — wmctrl empty or headless)"
+    }
+    let lines: Vec<str> = []
+    for i in 0..wins.len() {
+        let w = wins[i].clone()
+        lines.push("${w.short_id}\txid=${w.xid}\tws=${w.workspace}\tgeom=${w.geometry}\ttitle=\"${w.title}\"")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn windows_contain_title(wins: [UiWindow], needle: str) -> bool {
+    let target = std.text.ascii_lower_str(needle.trim())
+    if target.is_empty() {
+        return false
+    }
+    for i in 0..wins.len() {
+        let t = std.text.ascii_lower_str(wins[i].title)
+        if t.contains(target) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn semantic_wait_for(needle: str, want_gone: bool, max_polls: u64) -> (bool, u64) needs { std.sys.Clock, std.sys.Process } {
+    let polls = if max_polls == 0 { 20 } else { max_polls }
+    for step in 1..=polls {
+        let wins = list_windows()
+        let found = windows_contain_title(wins.view_of(), needle)
+        if (want_gone && !found) || (!want_gone && found) {
+            return (true, step)
+        }
+        std.sys.Clock.sleep(std.time.millis(150))
+    }
+    (false, polls)
+}

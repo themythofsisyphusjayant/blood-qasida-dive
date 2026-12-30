@@ -1,0 +1,43 @@
+Package {
+    name: "dive_ui"
+    entry: "dive_ui.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process]
+    deps: [
+        Dep { name: "dive_core", source: .Path { path: "../dive_core" }, caps: [.Fs, .Env, .Stdio, .Clock, .Process] }
+    ]
+    ffi: Ffi {
+        symbols: ["dgtk_*"]
+        linux: Link {
+            c_sources: ["native/dive_gtk.c"]
+            c_flags: [
+                "-O2",
+                "-Wall",
+                "-I/usr/include/gtk-3.0",
+                "-I/usr/include/pango-1.0",
+                "-I/usr/include/glib-2.0",
+                "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include",
+                "-I/usr/include/harfbuzz",
+                "-I/usr/include/freetype2",
+                "-I/usr/include/libpng16",
+                "-I/usr/include/cairo",
+                "-I/usr/include/pixman-1",
+                "-I/usr/include/gdk-pixbuf-2.0",
+                "-I/usr/include/atk-1.0",
+            ]
+            libs: [
+                "gtk-3",
+                "gdk-3",
+                "pangocairo-1.0",
+                "pango-1.0",
+                "harfbuzz",
+                "atk-1.0",
+                "cairo-gobject",
+                "cairo",
+                "gdk_pixbuf-2.0",
+                "gio-2.0",
+                "gobject-2.0",
+                "glib-2.0",
+            ]
+        }
+    }
+}

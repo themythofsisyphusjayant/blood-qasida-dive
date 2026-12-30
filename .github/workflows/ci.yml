@@ -13,10 +13,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install system tools
+      - name: Install system tools & GTK3 headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang gcc curl python3 python3-venv xdotool
+          sudo apt-get install -y clang gcc pkg-config libgtk-3-dev dpkg-dev curl python3 python3-venv xdotool
 
       - name: Install Blood 0.0.28 toolchain
         run: |
@@ -29,7 +29,7 @@ jobs:
           "$HOME/.venv/qasida/bin/pip" install --upgrade pip qasida==3.0.1
           echo "$HOME/.venv/qasida/bin" >> "$GITHUB_PATH"
 
-      - name: Check, lint, and test Qasida core
+      - name: Check, build, and test Qasida core
         run: |
           qasida --version
           qasida check qasida_core/main.fg --dump-capabilities --dump-effects
@@ -37,22 +37,33 @@ jobs:
           qasida build qasida_core/main.fg -o build/qasida_core
           ./build/qasida_core selftest
 
-      - name: Check, test, lint, and build Blood orchestrator
+      - name: Check, test, lint, and build Blood binaries (incl. GTK3 dive_ui)
         run: |
           blood --version
           blood check
           blood test
           blood lint
           blood build dive_agent.main -o build/dive_agent
+          blood build dive_ui.main -o build/dive_ui
           ls -lh build/
 
-      - name: End-to-end hybrid verification
+      - name: End-to-end hybrid verification & IPC benchmark
         run: |
-          chmod +x scripts/verify.sh scripts/voice_stream.sh
+          chmod +x scripts/verify.sh scripts/voice_stream.sh packaging/build-deb.sh
           ./scripts/verify.sh
+          ./build/dive_agent bench 25
 
-      - name: Upload built binaries
+      - name: Build .deb package
+        run: |
+          ./packaging/build-deb.sh 0.3.0
+          tar -czf dist/blood-qasida-dive-linux-x86_64.tar.gz \
+            build/ scripts/ docs/ README.md SETUP_GUIDE.md SECURITY_NOTE.md CONTRIBUTING.md LICENSE
+
+      - name: Upload built artifacts
         uses: actions/upload-artifact@v4
         with:
           name: blood-qasida-dive-linux-x86_64
-          path: build/
+          path: |
+            build/
+            dist/blood-qasida-dive_0.3.0_amd64.deb
+            dist/blood-qasida-dive-linux-x86_64.tar.gz

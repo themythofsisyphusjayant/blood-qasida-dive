@@ -1,0 +1,43 @@
+namespace dive_agent
+
+// Benchmarks spawn-per-call vs persistent `qasida_core serve` (`std.sys.spawn_io`)
+// using monotonic `std.sys.Clock.now()` timestamps.
+pub fn run_ipc_bench(cfg: dive_core.DiveConfig, iters: u64) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let n = if iters == 0 { 20 } else { iters }
+
+    // 1. Spawn-per-call baseline
+    let t_spawn0 = std.sys.Clock.now()
+    for i in 0..n {
+        let _ = dive_core.qasida_route(cfg.qasida_bin, "open downloads")
+        let _ = i
+    }
+    let spawn_us = elapsed_us_since(t_spawn0)
+    let spawn_avg = spawn_us / n
+
+    // 2. Persistent warm `qasida_core serve` worker
+    let w = dive_core.worker_spawn(cfg.qasida_bin) catch {
+        std.sys.IoError { .. } => {
+            println_out("BENCH worker_spawn failed")
+            return
+        }
+    }
+    let _ = dive_core.worker_ping(mut w)
+    let t_warm0 = std.sys.Clock.now()
+    for i in 0..n {
+        let r = dive_core.worker_route(mut w, "open downloads")
+        if !r.matched {
+            println_out("BENCH unexpected miss at iter ${i}")
+        }
+    }
+    let warm_us = elapsed_us_since(t_warm0)
+    let warm_avg = warm_us / n
+    dive_core.worker_close(move w)
+
+    let speedup_x10 = if warm_avg > 0 { (spawn_avg * 10) / warm_avg } else { 0 }
+    let sp_whole = speedup_x10 / 10
+    let sp_frac = speedup_x10 % 10
+    println_out("BENCH iters=${n}")
+    println_out("  spawn_per_call : total=${spawn_us} us  avg=${spawn_avg} us/call")
+    println_out("  serve_worker   : total=${warm_us} us  avg=${warm_avg} us/call")
+    println_out("  speedup        : ${sp_whole}.${sp_frac}x faster via persistent std.sys.spawn_io worker")
+}

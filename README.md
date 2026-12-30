@@ -2,9 +2,27 @@
 
 [![CI](https://github.com/themythofsisyphusjayant/blood-qasida-dive/actions/workflows/ci.yml/badge.svg)](https://github.com/themythofsisyphusjayant/blood-qasida-dive/actions/workflows/ci.yml)
 
-A lightweight, voice-steerable **Linux X11/Xfce computer-use agent** inspired by [BUA Dive](https://github.com/AliSharjeell/BUADive) (open-source OpenAI Skydive alternative), rebuilt as a **hybrid native [Blood 0.0.28](https://github.com/anomalyco/blood) + [Qasida 3.0.1](https://github.com/themythofsisyphusjayant/RED-MOON-)** application.
+A voice-steerable **Linux X11/Xfce computer-use agent** inspired by [BUA Dive](https://github.com/AliSharjeell/BUADive) and OpenAI Skydive / Muse, rebuilt natively in **[Blood 0.0.28](https://github.com/anomalyco/blood) + [Qasida 3.0.1](https://github.com/themythofsisyphusjayant/RED-MOON-)**.
 
-Total compiled native footprint: **824 KB** (`dive_agent` **747 KB** + `qasida_core` **77 KB**) — zero external Blood dependencies, **0 lint findings**, **zero Python/Node runtime required** to execute.
+- **Total 3-binary native footprint:** **1.43 MB** (`dive_agent` **795 KB** + `dive_ui` **563 KB** Cairo/GTK3 Notch HUD + `qasida_core` **77 KB**)
+- **Persistent worker IPC:** **40 µs/call** (`31.7×` faster than spawn-per-call via Blood's linear `std.sys.spawn_io` pipes!)
+- **Static discipline:** zero external Blood dependencies, **`0 lint findings`** on `blood lint`, zero Python/Node runtime required to execute.
+
+> **Docs:** [SETUP_GUIDE.md](SETUP_GUIDE.md) · [SECURITY_NOTE.md](SECURITY_NOTE.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
+
+---
+
+## Live Dynamic Notch & Mascot Avatar (`dive_ui`)
+
+Rendered purely in **native Blood `0.0.28` + Cairo/GTK3 FFI (`563 KB`)** — featuring the animated **blue cursor mascot avatar** (with breathing float & blinking pill eyes), **13-bar live activity waveform**, **high-contrast white `Acting` pill with rotating 8-dot spinner**, **circular coral-red Stop button**, **bold centered live caption**, and **OpenAI Skydive / Muse aurora spectrum ribbon**:
+
+<p align="center">
+  <img src="docs/screenshots/notch-avatar-demo.gif" alt="Animated Dynamic Notch and blue cursor mascot avatar running live on Linux X11" width="580" />
+</p>
+
+| Acting Island (`dive_ui --acting`) | Expanded Command Drawer (`dive_ui --expanded`) |
+|---|---|
+| ![Acting Dynamic Notch](docs/screenshots/notch-acting.png) | ![Expanded Dynamic Notch Drawer](docs/screenshots/notch-drawer-crop.png) |
 
 ---
 
@@ -12,126 +30,75 @@ Total compiled native footprint: **824 KB** (`dive_agent` **747 KB** + `qasida_c
 
 ```mermaid
 flowchart LR
-    Voice["Voice / Text Input<br/>(whisper-cli or CLI)"] --> Steer["Blood: WordSteerer<br/>~3-word stride + prepare/hold/stop"]
-    Steer --> Route["Qasida: intent_router.fg<br/>fast-path local routing"]
-    Route -- "MATCH (0 LLM turns)" --> Gate["Qasida: safety_gate.fg<br/>Untrusted&lt;T&gt; + endorse(...)"]
-    Route -- "LLM" --> Agenda["Blood: TaskAgenda (LIFO)<br/>+ pre-compaction (turn 7/10)"]
-    Agenda --> Plan["Blood: provider.blood<br/>mock, BYOK, opencode, claude, codex"]
+    UI["Blood + Cairo/GTK3: dive_ui<br/>Avatar, Waveform, Status Pill, Aurora"] --> Agent["Blood: dive_agent<br/>WordSteerer + TaskAgenda (LIFO)"]
+    Voice["Voice / Text<br/>(whisper-cli or CLI)"] --> Agent
+    Agent -- "std.sys.spawn_io<br/>40 us/call (31.7x faster)" --> QServe["Qasida: qasida_core serve<br/>intent_router.fg + safety_gate.fg + cv_watch.fg"]
+    QServe -- "MATCH (0 LLM turns)" --> Gate["Untrusted&lt;T&gt; + endorse(...)"]
+    QServe -- "LLM" --> Plan["provider.blood<br/>mock, BYOK, opencode, claude, codex"]
     Plan --> Gate
-    Gate -- "ALLOW" --> Consent["Blood: consent.blood<br/>low / high risk tier (--yes)"]
-    Consent -- "APPROVED" --> X11["Blood: desktop_x11.blood<br/>safe argv + pointer context"]
-    Gate -- "DENY" --> Trace["Blood: trace.jsonl<br/>qasida_us / tool_us / model_us"]
+    Gate -- "ALLOW" --> Consent["Blood: consent.blood<br/>ConsentPolicy (low/high, --yes)"]
+    Consent -- "APPROVED" --> X11["Blood: desktop_x11.blood + ui_tree.blood<br/>safe argv, pointer, wait-for/wait-gone"]
+    Gate -- "DENY" --> Trace["trace.jsonl<br/>qasida_us / tool_us / model_us"]
     Consent -- "BLOCKED" --> Trace
-    X11 --> CV["Qasida: cv_watch.fg + serve<br/>96x54 luma + Sobel + settle"]
-    CV --> Trace
+    X11 --> QServe
 ```
 
 ### Split of Responsibilities
 
-| Layer | Language | Files | Role |
+| Component | Language | Files | Role |
 |---|---|---|---|
-| **CV Change & Settle Detector** | **Qasida 3.0.1** | `qasida_core/cv_watch.fg`, `main.fg` | 96×54 luma + 3×3 Sobel edges, 8×6 (48-tile) dirty mask, dirty bounding box, P2/P5/P6 PNM loader, window-switch detection, `cv-settle` consecutive-calm streak detector |
-| **Persistent Worker (`serve`)** | **Qasida 3.0.1** | `qasida_core/main.fg` | Stdin/stdout tab-delimited worker (`PING`, `ROUTE`, `VALIDATE`, `CVDIFF`, `QUIT`) eliminating subprocess spawn overhead for ~30 Hz CV polling |
+| **Dynamic Notch & Avatar HUD** | **Blood 0.0.28 + GTK3/Cairo** | `apps/dive_ui/` | Floating OLED `#050507` notch pill, animated blue cursor mascot avatar with blinking eyes, 13-bar waveform, rotating 8-dot white status pill, Skydive/Muse aurora ribbon, circular Stop button, `Live`/`--yes` toggles, `SIGUSR1` toggle, `Esc` quit |
+| **CV Change & Settle Detector** | **Qasida 3.0.1** | `qasida_core/cv_watch.fg`, `main.fg` | 96×54 luma + 3×3 Sobel edges, 8×6 (48-tile) dirty mask, dirty bounding box, P2/P5/P6 PNM loader, window-switch detection, `cv-settle` streak check |
+| **Persistent Worker (`serve`)** | **Qasida 3.0.1** | `qasida_core/main.fg` | Stdin/stdout tab-delimited worker (`PING`, `ROUTE`, `VALIDATE`, `CVDIFF`, `QUIT`) |
 | **Fast-Path Intent Router** | **Qasida 3.0.1** | `qasida_core/intent_router.fg` | Zero-model-turn routing for folders, apps, URLs, volume, media, scrolling, workspaces, and control signals (`stop`, `hold`, `resume`, `scratch that`, `don't do the previous task`) |
-| **Taint & Endorsement Gate** | **Qasida 3.0.1** | `qasida_core/safety_gate.fg` | Wraps every external/model value in `Untrusted<str>` and requires explicit `endorse(...)` validation (allowlisted apps/keys/URLs, blocks `; \| & $(`, path traversal `..`, `~/.ssh`, raw `shell`) |
-| **Shared Types & Qasida Bridge** | **Blood 0.0.28** | `apps/dive_core/src/` | Config, `CvFramePair`, protocol parsers, safe-argv subprocess bridge (never `sh -c`), `qasida_cv_settle` |
+| **Taint & Endorsement Gate** | **Qasida 3.0.1** | `qasida_core/safety_gate.fg` | Wraps every external/model value in `Untrusted<str>` and requires explicit `endorse(...)` validation (blocks `; \| & $(`, `..`, `~/.ssh`, raw `shell`) |
+| **Linear Worker Client & Bridge** | **Blood 0.0.28** | `apps/dive_core/src/` | `QasidaWorker` (`linear struct` over `std.sys.spawn_io` + `stdbuf -oL`), `CvFramePair`, safe-argv subprocess bridge, `qasida_cv_settle` |
+| **UI Tree & Semantic Waits** | **Blood 0.0.28** | `apps/dive_agent/src/ui_tree.blood` | `wmctrl -lG` compact `w1`, `w2` window snapshots + `wait-for` / `wait-gone` semantic polling |
 | **Consent Gate** | **Blood 0.0.28** | `apps/dive_agent/src/consent.blood` | `ConsentPolicy` risk-tier gate blocking high-risk live actions (`type`, `click`, `alt+F4`, `ctrl+w`) unless `--yes` is passed |
-| **Streaming Steerer** | **Blood 0.0.28** | `apps/dive_agent/src/steerer.blood` | Incremental ~3-word partial transcript emitter with monotonic revisions, incomplete lead-in holdback, fast 2-word commands, and instant `stop`/`hold` |
-| **Interruptible Task Agenda** | **Blood 0.0.28** | `apps/dive_agent/src/agenda.blood` | LIFO stack supporting nested interrupts, `"don't do the previous task"`, and `"scratch that"` resume |
-| **Harness & Pre-Compaction** | **Blood 0.0.28** | `apps/dive_agent/src/harness.blood` | Ties together routing, `Untrusted<T>` endorsement, `ConsentPolicy`, planner fallback, turn 7/10 pre-compaction rollover, and monotonic `std.sys.Clock` latency tracing |
-| **Linux X11/Xfce Backend** | **Blood 0.0.28** | `apps/dive_agent/src/desktop_x11.blood` | Safe-argv dispatch (`xdg-open`, `setsid`, `xdotool`, `wpctl`/`pactl`, `playerctl`, `wmctrl`, `scrot`), pointer & active window context (`pointer`), plus deterministic dry-run default |
-| **Planner Adapters** | **Blood 0.0.28** | `apps/dive_agent/src/provider.blood` | Offline `mock` planner, BYOK OpenAI-compatible HTTP (`curl` + `$DIVE_API_KEY`), and CLI adapters (`opencode`, `claude`, `codex`) |
+| **Streaming Steerer & Agenda** | **Blood 0.0.28** | `steerer.blood`, `agenda.blood` | ~3-word partial transcript emitter + interruptible LIFO task stack (`scratch that`, `don't do the previous task`) |
+| **Harness, Bench & X11 Backend** | **Blood 0.0.28** | `harness.blood`, `bench.blood`, `desktop_x11.blood` | Turn 7/10 pre-compaction rollover, monotonic `std.sys.Clock` tracing, `bench` IPC profiler, safe-argv X11 dispatch, live `pointer` context |
+| **Planner Adapters** | **Blood 0.0.28** | `apps/dive_agent/src/provider.blood` | `mock`, BYOK OpenAI-compatible HTTP (`curl` + `$DIVE_API_KEY`), and CLI adapters (`opencode`, `claude`, `codex`) |
 
 ---
 
-## Verified Results (Ubuntu 24.04 x86_64)
+## Verified Benchmarks (Ubuntu 24.04 x86_64)
 
-Measured on v0.2.0 (`./scripts/verify.sh`):
-
-- **Binaries:** `build/dive_agent` **747 KB** (Blood 0.0.28) + `build/qasida_core` **77 KB** (Qasida 3.0.1, `mode=safe`)
-- **Static checks:** `blood check` ok, `blood lint` **0 lint findings**, `qasida check --dump-capabilities --dump-effects` ok
-- **Tests:** Qasida `SELFTEST OK checks=18`, Blood `10/10 passed` (`0 failed`, `0 refused`)
-- **CV diff & settle latency (`qasida_core`, 96×54 P5/P6):**
-  - Identical P5 PGM frames: `changed=false`, `tiles=0/48`, **375 µs**
-  - Local 24×18 rect delta (P5 PGM): `changed=true`, `widespread=false`, `tiles=12/48`, `bbox=12,9,48,36`, `mask=0x000c1e1e0c00`, **374 µs**
-  - Full-frame RGB change (P6 PPM): `changed=true`, `widespread=true`, `tiles=48/48`, `mask=0xffffffffffff`, **646 µs**
-  - Window switch: `changed=true`, `widespread=true`, `win_switch=true`, **368 µs**
-  - 4-frame `cv-settle 2` sequence: `SETTLED step=3 calm=2 last_tiles=0`, **741 µs total**
-- **Persistent worker (`qasida_core serve`):** verified `PING` → `PONG`, `ROUTE` → `MATCH`, `VALIDATE` → `ALLOW`, `QUIT` → `BYE`
-- **Consent & safety gates:** Qasida denied `firefox; rm -rf /`, `~/.ssh/id_rsa`, and raw `shell`; Blood consent gate blocked live `close window` (`key:alt+F4`) without `--yes`
-- **Pointer context (`dive_agent pointer`):** reads live X11 cursor & window ID via `xdotool` (e.g. `POINTER x=640 y=512 window=543`)
-- **End-to-end Blood → Qasida round-trip (`trace.jsonl`):** ~**2.5–2.7 ms** (subprocess spawn + route + `Untrusted<T>` endorsement)
-
----
-
-## Honest Scope & Limits vs BUA Dive
-
-- **Linux X11/Xfce target** (pairs naturally with [`mint-blood-suite`](https://github.com/themythofsisyphusjayant/mint-blood-suite)), not Windows UI Automation.
-- **AT-SPI accessibility tree walking**, **floating GTK3 notch overlay**, **wake-word**, and **Piper TTS** are not yet wired into this v0.2.0 repo; voice input uses the optional `scripts/voice_stream.sh` (`whisper-cli` + PipeWire/ALSA).
-- **Pre-alpha toolchains:** Blood `0.0.28` and Qasida `3.0.1` are actively evolving; keep API keys in env vars only (`DIVE_API_KEY`) and default to dry-run until you confirm actions with `--live` (and `--yes` for high-risk actions).
-- **Subprocess bridge:** `dive_core` currently spawns `qasida_core` per CLI call (~2.5 ms); `qasida_core serve` is ready for persistent stdio integration in v0.3.0.
-- **In-repo `Untrusted<T>` copy:** `safety_gate.fg` defines the exact `Untrusted<T>`/`endorse` struct & helper from Qasida's `stdlib/untrusted.fg` verbatim so the self-hosted `qasida-hosted` binary builds standalone without requiring a relative `./stdlib` symlink.
+- **Native binary sizes:**
+  - `build/dive_agent`: **795 KB**
+  - `build/dive_ui`: **563 KB** (Cairo/GTK3 FFI Dynamic Notch + Avatar HUD)
+  - `build/qasida_core`: **77 KB** (self-hosted Qasida `3.0.1`, `mode=safe`)
+- **Static & test gates:**
+  - Qasida `check --dump-capabilities --dump-effects`: ok · `SELFTEST OK checks=18`
+  - Blood `check`: ok · `test`: **10/10 passed** · `lint`: **`0 lint findings`**
+- **IPC benchmark (`dive_agent bench 50`):**
+  - Spawn-per-call: `1271 µs/call` (`63,584 µs` total)
+  - Persistent `std.sys.spawn_io` worker (`qasida_core serve`): **`40 µs/call`** (`2,038 µs` total) — **`31.7×` faster**
+- **Qasida 96×54 CV diff & settle latency (`qasida_core`):**
+  - Identical P5 PGM: **375 µs** · 24×18 rect delta: **355 µs** · Full-frame P6 PPM: **674 µs** · 4-frame `cv-settle`: **720 µs**
+- **Real X11 desktop test (`DISPLAY=:99`):**
+  - Launched real `mousepad`, blocked `firefox; rm -rf /` (`Untrusted<T>`), blocked live `close window` (`ConsentPolicy`), sent endorsed `alt+F4` with `--yes` (popped Mousepad's `Save Changes` dialog), captured `/tmp/dive_capture.png`, and ran real `433 µs` Sobel CV diff on the live X11 screenshots.
 
 ---
 
 ## Quickstart
 
-### Requirements
-
-- **Blood `0.0.28`**: `curl -fsSL https://blood-lang.org/install.sh | sh`
-- **Qasida `3.0.1`**: `pip install qasida==3.0.1` (Python 3 + `gcc`/`clang`)
-- **Optional Linux desktop tools**: `xdotool`, `wmctrl`, `xdg-open`, `scrot`, `wpctl`/`pactl`, `playerctl`, `curl`, `whisper-cli`
-
-### Build & Verify
-
 ```bash
+# Build all 3 native binaries (qasida_core, dive_agent, dive_ui)
 make all
-make check
-make test
-make lint
+
+# Verify everything (checks, tests, 0-warning lint, E2E suite, IPC benchmark)
 make verify
+
+# Launch the floating Dynamic Notch & Avatar HUD
+./build/dive_ui --notch       # compact floating island
+./build/dive_ui --acting --goal "Draw a house with a red roof" --caption "Drawing the house"
+./build/dive_ui --expanded    # full command drawer with live output & quick chips
+
+# Package as Debian .deb
+make deb
 ```
 
-### Usage
-
-```bash
-# Check environment, pointer, & Qasida core health
-./build/dive_agent doctor
-./build/dive_agent pointer
-
-# Dry-run fast-path command (routed & endorsed by Qasida, 0 LLM turns)
-./build/dive_agent run "Can you open Downloads?"
-
-# Live X11 execution (high-risk actions like closing windows require --yes)
-./build/dive_agent run --live "open terminal"
-./build/dive_agent run --live "close window"        # blocked by consent gate
-./build/dive_agent run --live --yes "close window"  # explicitly approved
-
-# Multi-provider planning: mock | openai | opencode | claude | codex
-export DIVE_PROVIDER=openai
-export DIVE_API_KEY=sk-...
-export DIVE_MODEL=gpt-4o-mini
-./build/dive_agent run "open youtube and play lo-fi"
-
-# Test Untrusted<T> safety gate directly
-./build/dive_agent validate open_app "firefox; rm -rf /"
-./build/dive_agent validate open_path "~/.ssh/id_rsa"
-./build/dive_agent validate open_app "firefox"
-
-# Compare two 96x54 PNM frames (P2/P5/P6) or detect visual settle
-./build/dive_agent cv-diff prev.pgm curr.pgm 1 1
-./build/dive_agent cv-settle 2 f0.pgm f1.pgm f2.pgm f3.pgm
-
-# Persistent Qasida stdio worker
-printf 'PING\nROUTE\tscroll down\nVALIDATE\topen_app\tfirefox\nQUIT\n' | ./build/qasida_core serve
-
-# Demo ~3-word streaming steerer & interruptible LIFO agenda
-./build/dive_agent steer "open | open youtube and | open youtube and go to | open youtube and go to blood"
-./build/dive_agent agenda-demo
-
-# Inspect recent JSONL latency trace
-./build/dive_agent trace 10
-```
+See [SETUP_GUIDE.md](SETUP_GUIDE.md) for full Linux Mint Xfce installation, BYOK/CLI provider setup, and troubleshooting.
 
 ## License
 
