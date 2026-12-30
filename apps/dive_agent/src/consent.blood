@@ -19,6 +19,7 @@ pub fn action_risk(kind: str, value: str) -> str {
     "low"
 }
 
+@derive(Copy)
 pub struct ConsentPolicy {
     pub strict: bool
     pub dry_run: bool
