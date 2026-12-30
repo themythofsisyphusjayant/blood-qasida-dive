@@ -1,16 +1,79 @@
 namespace dive_agent
 
-// Multi-provider planner adapter:
-//   - "mock"   : deterministic offline planner for testing & local verification
-//   - "openai" : BYOK OpenAI-compatible /chat/completions via curl + $DIVE_API_KEY
-//
-// Returns a compact action pair `(kind, value)` or `("reply", text)` so the
-// planner's job stays small — matching BUA Dive's low-effort model design.
+// Multi-provider planner adapter with fast BYOK presets & thinking-stall guard:
+//   - "mock"       : deterministic offline planner for testing & local verification
+//   - "openai"     : OpenAI-compatible /chat/completions via curl + $DIVE_API_KEY
+//   - "groq"       : ultra-fast Groq LPU preset (llama-3.3-70b-versatile)
+//   - "cerebras"   : ultra-fast Cerebras wafer preset (llama3.1-8b)
+//   - "openrouter" : OpenRouter multi-model router (google/gemini-2.5-flash)
+//   - "ollama"     : local offline Ollama OpenAI-compat server (no API key needed)
+//   - "opencode" / "claude" / "codex" : local CLI planner adapters
 pub struct PlanStep {
     pub ok: bool
     pub kind: str
     pub value: str
     pub reply: str
+}
+
+pub struct ProviderPreset {
+    pub name: str
+    pub api_base: str
+    pub model: str
+    pub needs_key: bool
+    pub max_time_secs: str
+}
+
+pub fn resolve_provider_preset(cfg: dive_core.DiveConfig) -> ProviderPreset {
+    let p = std.text.ascii_lower_str(cfg.provider.trim())
+    if p == "groq" {
+        return ProviderPreset {
+            name: "groq",
+            api_base: "https://api.groq.com/openai/v1",
+            model: if cfg.model == "gemini-helium-low" { "llama-3.3-70b-versatile" } else { cfg.model.clone() },
+            needs_key: true,
+            max_time_secs: "8",
+        }
+    }
+    if p == "cerebras" {
+        return ProviderPreset {
+            name: "cerebras",
+            api_base: "https://api.cerebras.ai/v1",
+            model: if cfg.model == "gemini-helium-low" { "llama3.1-8b" } else { cfg.model.clone() },
+            needs_key: true,
+            max_time_secs: "6",
+        }
+    }
+    if p == "openrouter" {
+        return ProviderPreset {
+            name: "openrouter",
+            api_base: "https://openrouter.ai/api/v1",
+            model: if cfg.model == "gemini-helium-low" { "google/gemini-2.5-flash" } else { cfg.model.clone() },
+            needs_key: true,
+            max_time_secs: "12",
+        }
+    }
+    if p == "ollama" {
+        return ProviderPreset {
+            name: "ollama",
+            api_base: "http://127.0.0.1:11434/v1",
+            model: if cfg.model == "gemini-helium-low" { "qwen2.5:7b" } else { cfg.model.clone() },
+            needs_key: false,
+            max_time_secs: "15",
+        }
+    }
+    ProviderPreset {
+        name: "openai",
+        api_base: cfg.api_base.clone(),
+        model: cfg.model.clone(),
+        needs_key: true,
+        max_time_secs: "12",
+    }
+}
+
+pub fn format_provider_table() -> str needs { std.sys.Env } {
+    let key_set = !(std.sys.Env.var("DIVE_API_KEY") ?? "").is_empty()
+    let kstat = if key_set { "DIVE_API_KEY=set" } else { "DIVE_API_KEY=unset" }
+    "PROVIDERS (${kstat})\n  mock        offline deterministic planner (no key)\n  ollama      http://127.0.0.1:11434/v1  model=qwen2.5:7b  timeout=15s (local, no key)\n  cerebras    https://api.cerebras.ai/v1   model=llama3.1-8b  timeout=6s  (key)\n  groq        https://api.groq.com/openai/v1  model=llama-3.3-70b-versatile  timeout=8s (key)\n  openrouter  https://openrouter.ai/api/v1  model=google/gemini-2.5-flash  timeout=12s (key)\n  openai      https://api.openai.com/v1    model=$$DIVE_MODEL  timeout=12s (key)\n  opencode|claude|codex  local CLI agent adapters"
 }
 
 fn mock_plan(goal: str) -> PlanStep {
@@ -44,7 +107,7 @@ fn mock_plan(goal: str) -> PlanStep {
             ok: true,
             kind: "open_app",
             value: "mousepad",
-            reply: "Ready to draw — batched actions would execute then send 360p CV verify frame (mock planner).",
+            reply: "Ready to draw — batched actions would execute then send 96x54 MIT-SHM CV verify frame (mock planner).",
         }
     }
     if g.contains("scroll") {
@@ -59,11 +122,11 @@ fn mock_plan(goal: str) -> PlanStep {
         ok: true,
         kind: "reply",
         value: "",
-        reply: "[mock:${g}] planner received task; configure DIVE_PROVIDER=openai and DIVE_API_KEY for live model planning.",
+        reply: "[mock:${g}] planner received task; select groq/cerebras/ollama/openai for live model planning.",
     }
 }
 
-fn parse_action_text(text: str) -> PlanStep {
+pub fn parse_action_text(text: str) -> PlanStep {
     let t = text.trim()
     if t.starts_with("ACTION:") {
         let rest = t[7..t.len()].trim()
@@ -78,29 +141,43 @@ fn parse_action_text(text: str) -> PlanStep {
 }
 
 fn call_openai_byok(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
+    let preset = resolve_provider_preset(cfg)
     let key = std.sys.Env.var("DIVE_API_KEY") ?? ""
-    if key.is_empty() {
+    if preset.needs_key && key.is_empty() {
         return PlanStep {
             ok: false,
             kind: "error",
             value: "",
-            reply: "DIVE_API_KEY is not set; export it or use DIVE_PROVIDER=mock",
+            reply: "DIVE_API_KEY is not set for ${preset.name}; export it or use mock/ollama",
         }
     }
-    let url = "${cfg.api_base}/chat/completions"
-    let sys_prompt = "You are a desktop computer-use planner. Reply with ONE line: either 'ACTION: <kind> <value>' (kind in open_app, open_path, open_url, key, type, click, scroll, volume, media, workspace, screenshot) or a short plain-text answer."
+    let url = "${preset.api_base}/chat/completions"
+    let sys_prompt = "You are a desktop computer-use planner. Reply with ONE line: either 'ACTION: <kind> <value>' (kind in open_app, open_path, open_url, key, type, click, scroll, volume, media, workspace, window_op, screenshot) or a short plain-text answer."
     let user_msg = if context_summary.is_empty() { goal } else { "Context: ${context_summary}\nGoal: ${goal}" }
-    let body = "{\"model\":\"${dive_core.json_escape(cfg.model)}\",\"max_tokens\":128,\"messages\":[{\"role\":\"system\",\"content\":\"${dive_core.json_escape(sys_prompt)}\"},{\"role\":\"user\",\"content\":\"${dive_core.json_escape(user_msg)}\"}]}"
-    let auth = "Authorization: Bearer ${key}"
+    let body = "{\"model\":\"${dive_core.json_escape(preset.model)}\",\"max_tokens\":128,\"messages\":[{\"role\":\"system\",\"content\":\"${dive_core.json_escape(sys_prompt)}\"},{\"role\":\"user\",\"content\":\"${dive_core.json_escape(user_msg)}\"}]}"
+
+    let req_args: Vec<str> = [
+        "-sS",
+        "--connect-timeout", "4",
+        "--max-time", preset.max_time_secs.clone(),
+        "-H", "Content-Type: application/json",
+    ]
+    if preset.needs_key {
+        req_args.push("-H")
+        req_args.push("Authorization: Bearer ${key}")
+    }
+    req_args.push("-d")
+    req_args.push(body)
+    req_args.push(url)
 
     let resp = try {
         let cmd = std.sys.command("curl")
-        cmd.args = ["-sS", "--max-time", "20", "-H", "Content-Type: application/json", "-H", auth, "-d", body, url]
+        cmd.args = req_args
         let out = std.sys.Process.run(cmd)?
         out.stdout.clone()
     } catch {
         std.sys.IoError { .. } => return PlanStep { ok: false, kind: "error", value: "", reply: "curl failed to execute" }
-        std.sys.Nonzero { .. } => return PlanStep { ok: false, kind: "error", value: "", reply: "API request failed" }
+        std.sys.Nonzero { .. } => return PlanStep { ok: false, kind: "error", value: "", reply: "stall_guard: ${preset.name} timed out (> ${preset.max_time_secs}s) or failed" }
     }
 
     let content = try {
@@ -111,13 +188,13 @@ fn call_openai_byok(cfg: dive_core.DiveConfig, goal: str, context_summary: str) 
             .field("content")?
             .as_str()?
     } catch {
-        std.json.Bad { .. } => return PlanStep { ok: false, kind: "error", value: "", reply: "unexpected API JSON response" }
+        std.json.Bad { .. } => return PlanStep { ok: false, kind: "error", value: "", reply: "unexpected API JSON response from ${preset.name}" }
     }
     parse_action_text(content)
 }
 
 fn build_prompt(goal: str, context_summary: str) -> str {
-    let sys_prompt = "You are a desktop computer-use planner. Reply with ONE line: either 'ACTION: <kind> <value>' (kind in open_app, open_path, open_url, key, type, click, scroll, volume, media, workspace, screenshot) or a short plain-text answer."
+    let sys_prompt = "You are a desktop computer-use planner. Reply with ONE line: either 'ACTION: <kind> <value>' (kind in open_app, open_path, open_url, key, type, click, scroll, volume, media, workspace, window_op, screenshot) or a short plain-text answer."
     if context_summary.is_empty() {
         "${sys_prompt}\nGoal: ${goal}"
     } else {
@@ -148,12 +225,13 @@ fn call_cli_provider(provider: str, prompt: str) -> PlanStep needs { std.sys.Pro
 }
 
 pub fn plan_next(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
-    if cfg.provider == "openai" || cfg.provider == "byok" {
+    let p = std.text.ascii_lower_str(cfg.provider.trim())
+    if p == "openai" || p == "byok" || p == "groq" || p == "cerebras" || p == "openrouter" || p == "ollama" {
         return call_openai_byok(cfg, goal, context_summary)
     }
-    if cfg.provider == "opencode" || cfg.provider == "claude" || cfg.provider == "codex" {
+    if p == "opencode" || p == "claude" || p == "codex" {
         let prompt = build_prompt(goal, context_summary)
-        return call_cli_provider(cfg.provider, prompt)
+        return call_cli_provider(p, prompt)
     }
     mock_plan(goal)
 }

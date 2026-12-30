@@ -13,10 +13,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install system tools & GTK3 headers
+      - name: Install system tools & GTK3/X11/AT-SPI2 headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang gcc pkg-config libgtk-3-dev dpkg-dev curl python3 python3-venv xdotool
+          sudo apt-get install -y clang gcc pkg-config libgtk-3-dev libx11-dev libxext-dev libatspi2.0-dev dpkg-dev curl python3 python3-venv xdotool
 
       - name: Install Blood 0.0.28 toolchain
         run: |
@@ -37,7 +37,7 @@ jobs:
           qasida build qasida_core/main.fg -o build/qasida_core
           ./build/qasida_core selftest
 
-      - name: Check, test, lint, and build Blood binaries (incl. GTK3 dive_ui)
+      - name: Check, test, lint, and build Blood binaries + native helpers
         run: |
           blood --version
           blood check
@@ -45,6 +45,8 @@ jobs:
           blood lint
           blood build dive_agent.main -o build/dive_agent
           blood build dive_ui.main -o build/dive_ui
+          gcc -O2 -Wall native/dive_grab.c -o build/dive_grab -lX11 -lXext
+          gcc -O2 -Wall native/dive_a11y.c -o build/dive_a11y $(pkg-config --cflags --libs atspi-2 gobject-2.0 glib-2.0)
           ls -lh build/
 
       - name: End-to-end hybrid verification & IPC benchmark
@@ -56,7 +58,7 @@ jobs:
 
       - name: Build .deb package
         run: |
-          ./packaging/build-deb.sh 0.4.0
+          ./packaging/build-deb.sh 0.5.0
           tar -czf dist/blood-qasida-dive-linux-x86_64.tar.gz \
             build/ scripts/ docs/ README.md SETUP_GUIDE.md SECURITY_NOTE.md CONTRIBUTING.md LICENSE
 
@@ -66,5 +68,5 @@ jobs:
           name: blood-qasida-dive-linux-x86_64
           path: |
             build/
-            dist/blood-qasida-dive_0.4.0_amd64.deb
+            dist/blood-qasida-dive_0.5.0_amd64.deb
             dist/blood-qasida-dive-linux-x86_64.tar.gz

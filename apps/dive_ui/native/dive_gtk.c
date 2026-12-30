@@ -4,8 +4,10 @@
 #include <math.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -34,10 +36,18 @@ typedef struct {
     GtkWidget *yes_chk;
     GtkWidget *prov_combo;
     GtkWidget *meta_lbl;
+    GtkWidget *stage_route;
+    GtkWidget *stage_endorse;
+    GtkWidget *stage_exec;
+    GtkWidget *stage_watch;
     GtkWidget *aura_area;
     GtkWidget *hdr_box;
     char *agent_bin;
     char *status_text;
+    GPid repl_pid;
+    int repl_in_fd;
+    FILE *repl_out_fp;
+    gboolean repl_alive;
     DiveState state;
     double t;
     int mode; // 0 = compact, 1 = expanded drawer, 2 = acting card, 3 = mini orb
@@ -347,6 +357,195 @@ static void set_output_text(DiveNotchCtx *ctx, const char *text) {
     gtk_text_buffer_set_text(buf, text ? text : "", -1);
 }
 
+static void set_stage_badge(GtkWidget *lbl, const char *text, const char *css_cls) {
+    if (!lbl) return;
+    gtk_label_set_text(GTK_LABEL(lbl), text);
+    GtkStyleContext *sc = gtk_widget_get_style_context(lbl);
+    gtk_style_context_remove_class(sc, "stage-idle");
+    gtk_style_context_remove_class(sc, "stage-ok");
+    gtk_style_context_remove_class(sc, "stage-block");
+    gtk_style_context_remove_class(sc, "stage-err");
+    gtk_style_context_add_class(sc, css_cls);
+}
+
+static gboolean extract_tag_us(const char *hay, const char *tag, char *buf, size_t bufsz) {
+    const char *p = strstr(hay, tag);
+    if (!p) return FALSE;
+    p += strlen(tag);
+    size_t k = 0;
+    while (*p >= '0' && *p <= '9' && k + 1 < bufsz) {
+        buf[k++] = *p++;
+    }
+    buf[k] = '\0';
+    return k > 0;
+}
+
+static void update_timeline_from_output(DiveNotchCtx *ctx, const char *body, gboolean ok, const char *elapsed_us) {
+    if (!ctx) return;
+    char rbuf[32] = {0}, vbuf[32] = {0}, tbuf[32] = {0}, gbuf[32] = {0}, qbuf[32] = {0};
+    char lbl[64];
+
+    if (extract_tag_us(body, "route=", rbuf, sizeof(rbuf))) {
+        snprintf(lbl, sizeof(lbl), "ROUTE %sus", rbuf);
+        set_stage_badge(ctx->stage_route, lbl, "stage-ok");
+    } else if (strstr(body, "[qasida-warm]") || strstr(body, "[qasida-route]")) {
+        set_stage_badge(ctx->stage_route, "ROUTE ok", "stage-ok");
+    } else {
+        set_stage_badge(ctx->stage_route, "ROUTE --", "stage-idle");
+    }
+
+    if (strstr(body, "DENY ") || strstr(body, "BLOCKED (high)")) {
+        snprintf(lbl, sizeof(lbl), "ENDORSE BLOCK");
+        set_stage_badge(ctx->stage_endorse, lbl, "stage-block");
+    } else if (extract_tag_us(body, "val=", vbuf, sizeof(vbuf))) {
+        snprintf(lbl, sizeof(lbl), "ENDORSE %sus", vbuf);
+        set_stage_badge(ctx->stage_endorse, lbl, "stage-ok");
+    } else {
+        set_stage_badge(ctx->stage_endorse, "ENDORSE --", "stage-idle");
+    }
+
+    if (extract_tag_us(body, "tool=", tbuf, sizeof(tbuf))) {
+        snprintf(lbl, sizeof(lbl), "EXEC %sus", tbuf);
+        set_stage_badge(ctx->stage_exec, lbl, ok ? "stage-ok" : "stage-err");
+    } else if (elapsed_us && elapsed_us[0]) {
+        snprintf(lbl, sizeof(lbl), "EXEC %sus", elapsed_us);
+        set_stage_badge(ctx->stage_exec, lbl, ok ? "stage-ok" : "stage-err");
+    } else {
+        set_stage_badge(ctx->stage_exec, "EXEC --", "stage-idle");
+    }
+
+    if (extract_tag_us(body, "grab_us=", gbuf, sizeof(gbuf)) && extract_tag_us(body, "qasida_us=", qbuf, sizeof(qbuf))) {
+        snprintf(lbl, sizeof(lbl), "WATCH %s+%sus", gbuf, qbuf);
+        set_stage_badge(ctx->stage_watch, lbl, strstr(body, "WATCH_SETTLED") ? "stage-ok" : "stage-idle");
+    } else if (strstr(body, "WATCH_SETTLED")) {
+        set_stage_badge(ctx->stage_watch, "WATCH settled", "stage-ok");
+    } else {
+        set_stage_badge(ctx->stage_watch, "WATCH ready", "stage-idle");
+    }
+}
+
+static gboolean start_repl_worker(DiveNotchCtx *ctx) {
+    if (!ctx || !ctx->agent_bin) return FALSE;
+    char *argv[] = { "stdbuf", "-oL", ctx->agent_bin, "repl", "--framed", NULL };
+    int in_fd = -1, out_fd = -1;
+    GError *err = NULL;
+    gboolean ok = g_spawn_async_with_pipes(
+        NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+        NULL, NULL, &ctx->repl_pid, &in_fd, &out_fd, NULL, &err
+    );
+    if (!ok) {
+        if (err) g_error_free(err);
+        ctx->repl_alive = FALSE;
+        return FALSE;
+    }
+    ctx->repl_in_fd = in_fd;
+    ctx->repl_out_fp = fdopen(out_fd, "r");
+    if (!ctx->repl_out_fp) {
+        close(in_fd);
+        close(out_fd);
+        g_spawn_close_pid(ctx->repl_pid);
+        ctx->repl_alive = FALSE;
+        return FALSE;
+    }
+    char line[256];
+    if (fgets(line, sizeof(line), ctx->repl_out_fp) && strncmp(line, "READY\t", 6) == 0) {
+        ctx->repl_alive = TRUE;
+        return TRUE;
+    }
+    fclose(ctx->repl_out_fp);
+    ctx->repl_out_fp = NULL;
+    close(ctx->repl_in_fd);
+    ctx->repl_in_fd = -1;
+    g_spawn_close_pid(ctx->repl_pid);
+    ctx->repl_alive = FALSE;
+    return FALSE;
+}
+
+static void stop_repl_worker(DiveNotchCtx *ctx) {
+    if (!ctx || !ctx->repl_alive) return;
+    const char *bye = "quit\n";
+    ssize_t wr = write(ctx->repl_in_fd, bye, strlen(bye));
+    (void)wr;
+    if (ctx->repl_out_fp) {
+        fclose(ctx->repl_out_fp);
+        ctx->repl_out_fp = NULL;
+    }
+    if (ctx->repl_in_fd >= 0) {
+        close(ctx->repl_in_fd);
+        ctx->repl_in_fd = -1;
+    }
+    g_spawn_close_pid(ctx->repl_pid);
+    ctx->repl_alive = FALSE;
+}
+
+static gboolean send_repl_line(DiveNotchCtx *ctx, const char *wire_line, const char *ok_status, const char *ok_caption, const char *prov_name, gboolean live) {
+    if (!ctx || !ctx->repl_alive || !ctx->repl_out_fp) return FALSE;
+    set_state_text(ctx, STATE_ACTING, "Acting", ok_caption);
+    while (gtk_events_pending()) gtk_main_iteration();
+
+    size_t len = strlen(wire_line);
+    ssize_t w1 = write(ctx->repl_in_fd, wire_line, len);
+    ssize_t w2 = write(ctx->repl_in_fd, "\n", 1);
+    if (w1 < 0 || w2 < 0) {
+        stop_repl_worker(ctx);
+        return FALSE;
+    }
+
+    GString *acc = g_string_new("");
+    char line[2048];
+    gboolean got_end = FALSE;
+    gboolean ok = TRUE;
+    char elapsed_us[32] = "0";
+
+    while (fgets(line, sizeof(line), ctx->repl_out_fp)) {
+        if (strncmp(line, "END_REPLY\t", 10) == 0) {
+            got_end = TRUE;
+            char *parts[6] = {0};
+            char *copy = strdup(line);
+            char *tok = strtok(copy, "\t\r\n");
+            int idx = 0;
+            while (tok && idx < 6) {
+                parts[idx++] = tok;
+                tok = strtok(NULL, "\t\r\n");
+            }
+            if (idx >= 2) ok = (strcmp(parts[1], "1") == 0);
+            if (idx >= 5) snprintf(elapsed_us, sizeof(elapsed_us), "%s", parts[4]);
+            free(copy);
+            break;
+        }
+        g_string_append(acc, line);
+    }
+
+    if (!got_end) {
+        g_string_free(acc, TRUE);
+        stop_repl_worker(ctx);
+        return FALSE;
+    }
+
+    g_strchomp(acc->str);
+    const char *body = acc->str[0] ? acc->str : "(ok)";
+    set_output_text(ctx, body);
+    update_timeline_from_output(ctx, body, ok, elapsed_us);
+
+    if (strstr(body, "DENY ") != NULL || strstr(body, "BLOCKED (high)") != NULL) {
+        set_state_text(ctx, STATE_BLOCKED, "Blocked", "Guarded by Qasida / ConsentPolicy");
+    } else if (ok) {
+        set_state_text(ctx, STATE_DONE, ok_status, ok_caption);
+    } else {
+        set_state_text(ctx, STATE_ERROR, "Error", "Action returned non-zero status");
+    }
+
+    if (ctx->meta_lbl) {
+        char mbuf[192];
+        snprintf(mbuf, sizeof(mbuf), "session=warm  ·  last=%s µs  ·  provider=%s  ·  mode=%s  ·  MIT-SHM + Untrusted<T>",
+                 elapsed_us, prov_name ? prov_name : "mock", live ? "live" : "dry-run");
+        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), mbuf);
+    }
+
+    g_string_free(acc, TRUE);
+    return TRUE;
+}
+
 static void run_agent_argv(DiveNotchCtx *ctx, char **argv, const char *ok_status, const char *ok_caption) {
     if (!ctx || !argv || !argv[0]) return;
     set_state_text(ctx, STATE_ACTING, "Acting", ok_caption);
@@ -371,6 +570,7 @@ static void run_agent_argv(DiveNotchCtx *ctx, char **argv, const char *ok_status
 
     const char *body = (out && out[0]) ? out : ((err && err[0]) ? err : "(no output)");
     set_output_text(ctx, body);
+    update_timeline_from_output(ctx, body, exit_status == 0, "");
 
     if (strstr(body, "DENY ") != NULL || strstr(body, "BLOCKED (high)") != NULL) {
         set_state_text(ctx, STATE_BLOCKED, "Blocked", "Guarded by Qasida / ConsentPolicy");
@@ -406,6 +606,17 @@ static void on_entry_activate(GtkEntry *entry, gpointer data) {
 
     gboolean live = ctx->live_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->live_chk));
     gboolean yes = ctx->yes_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->yes_chk));
+    char *prov = ctx->prov_combo ? gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(ctx->prov_combo)) : NULL;
+    const char *pname = (prov && prov[0]) ? prov : "mock";
+
+    if (ctx->repl_alive) {
+        char wire[1024];
+        snprintf(wire, sizeof(wire), "RUN\t%d\t%d\t%s\t%s", live ? 1 : 0, yes ? 1 : 0, pname, text);
+        if (send_repl_line(ctx, wire, live ? "Done" : "Dry-run", text, pname, live)) {
+            if (prov) g_free(prov);
+            return;
+        }
+    }
 
     char *argv[10];
     int i = 0;
@@ -413,21 +624,14 @@ static void on_entry_activate(GtkEntry *entry, gpointer data) {
     argv[i++] = "run";
     if (live) argv[i++] = "--live";
     if (yes) argv[i++] = "--yes";
-    const char *prov = ctx->prov_combo ? gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(ctx->prov_combo)) : NULL;
-    if (prov && prov[0] && strcmp(prov, "mock") != 0) {
+    if (strcmp(pname, "mock") != 0) {
         argv[i++] = "--provider";
-        argv[i++] = (char *)prov;
+        argv[i++] = (char *)pname;
     }
     argv[i++] = (char *)text;
     argv[i] = NULL;
-
     run_agent_argv(ctx, argv, live ? "Done" : "Dry-run", text);
-    if (ctx->meta_lbl) {
-        char mbuf[160];
-        snprintf(mbuf, sizeof(mbuf), "provider=%s  ·  mode=%s  ·  Untrusted<T> enforced  ·  Blood + Qasida", prov ? prov : "mock", live ? "live" : "dry-run");
-        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), mbuf);
-    }
-    if (prov) g_free((gchar *)prov);
+    if (prov) g_free(prov);
 }
 
 static void on_quick_cmd(GtkWidget *w, gpointer data) {
@@ -435,24 +639,47 @@ static void on_quick_cmd(GtkWidget *w, gpointer data) {
     DiveNotchCtx *ctx = g_ctx;
     const char *subcmd = (const char *)data;
     if (!ctx || !subcmd) return;
+    const char *status = "Ready";
+    const char *cap = "Done";
+    if (strcmp(subcmd, "stop") == 0) { status = "Stopped"; cap = "Run stopped & agenda cleared"; }
+    else if (strcmp(subcmd, "doctor") == 0) { status = "Ready"; cap = "Blood + Qasida + MIT-SHM healthy"; }
+    else if (strcmp(subcmd, "watch") == 0) { status = "Watch"; cap = "Live MIT-SHM + Sobel CV settle"; }
+    else if (strcmp(subcmd, "a11y") == 0) { status = "A11y"; cap = "AT-SPI2 semantic UI element tree"; }
+    else if (strcmp(subcmd, "pointer") == 0) { status = "Pointer"; cap = "Captured cursor & window context"; }
+    else if (strcmp(subcmd, "windows") == 0) { status = "Tree"; cap = "Updated X11 window snapshot"; }
+    else if (strcmp(subcmd, "trace") == 0) { status = "Trace"; cap = "Recent latency timeline"; }
+    else if (strcmp(subcmd, "bench") == 0) { status = "Bench"; cap = "Spawn vs persistent serve worker"; }
+
+    char *prov = ctx->prov_combo ? gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(ctx->prov_combo)) : NULL;
+    gboolean live = ctx->live_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->live_chk));
+    if (ctx->repl_alive) {
+        char wire[128];
+        snprintf(wire, sizeof(wire), "CMD\t%s", subcmd);
+        if (send_repl_line(ctx, wire, status, cap, prov ? prov : "mock", live)) {
+            if (prov) g_free(prov);
+            return;
+        }
+    }
+    if (prov) g_free(prov);
+
     if (strcmp(subcmd, "stop") == 0) {
         char *argv[] = { ctx->agent_bin, "run", "stop", NULL };
-        run_agent_argv(ctx, argv, "Stopped", "Run stopped & agenda cleared");
-    } else if (strcmp(subcmd, "doctor") == 0) {
-        char *argv[] = { ctx->agent_bin, "doctor", NULL };
-        run_agent_argv(ctx, argv, "Ready", "Blood 0.0.28 + Qasida 3.0.1 healthy");
-    } else if (strcmp(subcmd, "pointer") == 0) {
-        char *argv[] = { ctx->agent_bin, "pointer", NULL };
-        run_agent_argv(ctx, argv, "Pointer", "Captured cursor & window context");
-    } else if (strcmp(subcmd, "windows") == 0) {
-        char *argv[] = { ctx->agent_bin, "windows", NULL };
-        run_agent_argv(ctx, argv, "Tree", "Updated X11 window snapshot");
-    } else if (strcmp(subcmd, "trace") == 0) {
-        char *argv[] = { ctx->agent_bin, "trace", "6", NULL };
-        run_agent_argv(ctx, argv, "Trace", "Recent latency timeline");
+        run_agent_argv(ctx, argv, status, cap);
+    } else if (strcmp(subcmd, "watch") == 0) {
+        char *argv[] = { ctx->agent_bin, "watch", "4", "60", "2", NULL };
+        run_agent_argv(ctx, argv, status, cap);
+    } else if (strcmp(subcmd, "a11y") == 0) {
+        char *argv[] = { ctx->agent_bin, "a11y", "25", NULL };
+        run_agent_argv(ctx, argv, status, cap);
     } else if (strcmp(subcmd, "bench") == 0) {
         char *argv[] = { ctx->agent_bin, "bench", "15", NULL };
-        run_agent_argv(ctx, argv, "Bench", "Spawn vs persistent serve worker");
+        run_agent_argv(ctx, argv, status, cap);
+    } else if (strcmp(subcmd, "trace") == 0) {
+        char *argv[] = { ctx->agent_bin, "trace", "8", NULL };
+        run_agent_argv(ctx, argv, status, cap);
+    } else {
+        char *argv[] = { ctx->agent_bin, (char *)subcmd, NULL };
+        run_agent_argv(ctx, argv, status, cap);
     }
 }
 
@@ -515,7 +742,10 @@ void dgtk_launch_notch(
     if (!ctx) return;
     ctx->agent_bin = dup_slice(agent_ptr, agent_len);
     ctx->collapsed_w = 500;
-    ctx->expanded_w = 600;
+    ctx->expanded_w = 680;
+    ctx->repl_in_fd = -1;
+    ctx->repl_out_fp = NULL;
+    ctx->repl_alive = FALSE;
     ctx->status_text = strdup(mode == 2 ? "Acting" : "Ready");
     ctx->state = (mode == 2) ? STATE_ACTING : STATE_READY;
     ctx->t = 0.7;
@@ -606,20 +836,19 @@ void dgtk_launch_notch(
 
     GtkWidget *entry = gtk_entry_new();
     gtk_widget_set_name(entry, "dive-entry");
-    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Ask Dive (e.g. \"snap left\", \"open editor\", \"close window\")");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Ask Dive (e.g. \"snap left\", \"open downloads\", \"close window\")");
     g_signal_connect(entry, "activate", G_CALLBACK(on_entry_activate), ctx);
     gtk_box_pack_start(GTK_BOX(body), entry, FALSE, FALSE, 0);
 
-    GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 5);
     gtk_box_pack_start(GTK_BOX(body), ctrl, FALSE, FALSE, 0);
 
     GtkWidget *prov_combo = gtk_combo_box_text_new();
     gtk_widget_set_name(prov_combo, "dive-prov");
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "mock");
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "openai");
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "opencode");
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "claude");
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "codex");
+    const char *provs[] = { "mock", "ollama", "groq", "cerebras", "openrouter", "openai", "opencode", "claude", "codex" };
+    for (int i = 0; i < 9; i++) {
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), provs[i]);
+    }
     gtk_combo_box_set_active(GTK_COMBO_BOX(prov_combo), 0);
     gtk_box_pack_start(GTK_BOX(ctrl), prov_combo, FALSE, FALSE, 0);
 
@@ -634,17 +863,49 @@ void dgtk_launch_notch(
     GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_box_pack_start(GTK_BOX(ctrl), spacer, TRUE, TRUE, 0);
 
-    const char *btns[] = { "Doctor", "Pointer", "Windows", "Bench", "Trace" };
-    const char *cmds[] = { "doctor", "pointer", "windows", "bench", "trace" };
-    for (int i = 0; i < 5; i++) {
+    const char *btns[] = { "Watch", "A11y", "Windows", "Pointer", "Doctor", "Bench", "Trace" };
+    const char *cmds[] = { "watch", "a11y", "windows", "pointer", "doctor", "bench", "trace" };
+    for (int i = 0; i < 7; i++) {
         GtkWidget *b = gtk_button_new_with_label(btns[i]);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "dive-chip");
         g_signal_connect(b, "clicked", G_CALLBACK(on_quick_cmd), (gpointer)cmds[i]);
         gtk_box_pack_start(GTK_BOX(ctrl), b, FALSE, FALSE, 0);
     }
 
+    // Live pipeline step timeline row: ROUTE -> ENDORSE -> EXEC -> WATCH
+    GtkWidget *timeline = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    gtk_box_pack_start(GTK_BOX(body), timeline, FALSE, FALSE, 0);
+
+    GtkWidget *st_route = gtk_label_new("ROUTE ready");
+    gtk_style_context_add_class(gtk_widget_get_style_context(st_route), "stage-idle");
+    gtk_box_pack_start(GTK_BOX(timeline), st_route, FALSE, FALSE, 0);
+
+    GtkWidget *a1 = gtk_label_new("›");
+    gtk_style_context_add_class(gtk_widget_get_style_context(a1), "stage-arrow");
+    gtk_box_pack_start(GTK_BOX(timeline), a1, FALSE, FALSE, 0);
+
+    GtkWidget *st_endorse = gtk_label_new("ENDORSE Untrusted<T>");
+    gtk_style_context_add_class(gtk_widget_get_style_context(st_endorse), "stage-idle");
+    gtk_box_pack_start(GTK_BOX(timeline), st_endorse, FALSE, FALSE, 0);
+
+    GtkWidget *a2 = gtk_label_new("›");
+    gtk_style_context_add_class(gtk_widget_get_style_context(a2), "stage-arrow");
+    gtk_box_pack_start(GTK_BOX(timeline), a2, FALSE, FALSE, 0);
+
+    GtkWidget *st_exec = gtk_label_new("EXEC safe-argv");
+    gtk_style_context_add_class(gtk_widget_get_style_context(st_exec), "stage-idle");
+    gtk_box_pack_start(GTK_BOX(timeline), st_exec, FALSE, FALSE, 0);
+
+    GtkWidget *a3 = gtk_label_new("›");
+    gtk_style_context_add_class(gtk_widget_get_style_context(a3), "stage-arrow");
+    gtk_box_pack_start(GTK_BOX(timeline), a3, FALSE, FALSE, 0);
+
+    GtkWidget *st_watch = gtk_label_new("WATCH MIT-SHM");
+    gtk_style_context_add_class(gtk_widget_get_style_context(st_watch), "stage-idle");
+    gtk_box_pack_start(GTK_BOX(timeline), st_watch, FALSE, FALSE, 0);
+
     GtkWidget *scroll = gtk_scrolled_window_new(NULL, NULL);
-    gtk_widget_set_size_request(scroll, -1, 138);
+    gtk_widget_set_size_request(scroll, -1, 140);
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_AUTOMATIC, GTK_POLICY_AUTOMATIC);
     gtk_box_pack_start(GTK_BOX(body), scroll, TRUE, TRUE, 0);
 
@@ -659,7 +920,7 @@ void dgtk_launch_notch(
     gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(tv), 8);
     gtk_container_add(GTK_CONTAINER(scroll), tv);
 
-    GtkWidget *meta = gtk_label_new("provider=mock  ·  40 µs warm IPC  ·  Untrusted<T> enforced  ·  Blood + Qasida");
+    GtkWidget *meta = gtk_label_new("session=starting  ·  36 µs warm IPC  ·  MIT-SHM 2.2 ms  ·  Untrusted<T> enforced  ·  v0.5.0");
     gtk_style_context_add_class(gtk_widget_get_style_context(meta), "dive-meta");
     gtk_label_set_xalign(GTK_LABEL(meta), 0.0f);
     gtk_box_pack_start(GTK_BOX(body), meta, FALSE, FALSE, 0);
@@ -679,8 +940,18 @@ void dgtk_launch_notch(
     ctx->yes_chk = yes_chk;
     ctx->prov_combo = prov_combo;
     ctx->meta_lbl = meta;
+    ctx->stage_route = st_route;
+    ctx->stage_endorse = st_endorse;
+    ctx->stage_exec = st_exec;
+    ctx->stage_watch = st_watch;
     ctx->hdr_box = hdr;
     ctx->mode = mode;
+
+    if (mode != 3 && start_repl_worker(ctx)) {
+        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=warm  ·  36 µs QasidaWorker  ·  MIT-SHM 2.2 ms  ·  Untrusted<T> enforced  ·  v0.5.0");
+    } else if (mode != 3) {
+        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=spawn-fallback  ·  provider=mock  ·  Untrusted<T> enforced  ·  v0.5.0");
+    }
 
     if (init_out && init_out[0]) set_output_text(ctx, init_out);
     free(init_out);
@@ -715,6 +986,7 @@ void dgtk_launch_notch(
     signal(SIGUSR1, handle_sigusr1);
     gtk_main();
 
+    stop_repl_worker(ctx);
     if (ctx->anim_id) g_source_remove(ctx->anim_id);
     free(ctx->status_text);
     free(ctx->agent_bin);

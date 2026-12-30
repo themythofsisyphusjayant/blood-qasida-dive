@@ -3,6 +3,7 @@ dist/
 *.o
 *.c
 !apps/dive_ui/native/*.c
+!native/*.c
 *.pgm
 *.ppm
 .blood/

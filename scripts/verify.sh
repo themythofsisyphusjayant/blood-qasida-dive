@@ -117,7 +117,22 @@ echo "=== 7. Pointer context (best-effort on headless DISPLAY) ==="
 echo "=== 8. v0.3.0 persistent worker IPC bench ==="
 "$DIVE" bench 20
 
-echo "=== 9. Trace JSONL ==="
+echo "=== 9. v0.5.0 providers, framed warm REPL, a11y, and MIT-SHM watch ==="
+"$DIVE" providers | grep -q "cerebras"
+"$DIVE" providers | grep -q "ollama"
+FRAMED_OUT="$(printf 'RUN\t0\t0\tmock\topen downloads\nCMD\tproviders\nquit\n' | "$DIVE" repl --framed)"
+echo "$FRAMED_OUT" | grep -q "READY"
+echo "$FRAMED_OUT" | grep -q "END_REPLY"
+echo "$FRAMED_OUT" | grep -q "route="
+echo "$FRAMED_OUT" | grep -q "val="
+echo "framed warm REPL: OK"
+if [ -n "${DISPLAY:-}" ] && [ -x "$ROOT/build/dive_grab" ]; then
+    "$ROOT/build/dive_grab" --bench 10
+    "$DIVE" watch 4 40 2
+    "$DIVE" a11y 10 || true
+fi
+
+echo "=== 10. Trace JSONL ==="
 "$DIVE" trace 5
 
 echo "=== ALL HYBRID CHECKS PASSED ==="

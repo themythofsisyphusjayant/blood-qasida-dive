@@ -1,11 +1,11 @@
 BLOOD  ?= blood
 QASIDA ?= qasida
 BUILD  := build
-VER    := 0.4.0
+VER    := 0.5.0
 
-.PHONY: all check test lint build-qasida build-blood build-ui deb verify clean
+.PHONY: all check test lint build-qasida build-blood build-ui build-helpers deb verify clean
 
-all: build-qasida build-blood build-ui
+all: build-qasida build-blood build-ui build-helpers
 
 build-qasida:
 	@mkdir -p $(BUILD)
@@ -18,6 +18,11 @@ build-blood:
 build-ui:
 	@mkdir -p $(BUILD)
 	$(BLOOD) build dive_ui.main -o $(BUILD)/dive_ui
+
+build-helpers:
+	@mkdir -p $(BUILD)
+	gcc -O2 -Wall native/dive_grab.c -o $(BUILD)/dive_grab -lX11 -lXext
+	gcc -O2 -Wall native/dive_a11y.c -o $(BUILD)/dive_a11y $$(pkg-config --cflags --libs atspi-2 gobject-2.0 glib-2.0)
 
 deb: all
 	chmod +x packaging/build-deb.sh

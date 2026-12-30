@@ -1,0 +1,129 @@
+namespace dive_agent
+
+// Live MIT-SHM X11 watch-and-settle loop + AT-SPI2 accessibility bridge.
+// Invokes tiny native helpers (`dive_grab` and `dive_a11y`) via safe argv only,
+// keeping `dive_agent` 100% pure Blood `std` with zero external Blood deps.
+pub fn resolve_helper(env_name: str, local_rel: str, bin_name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let from_env = std.sys.Env.var(env_name) ?? ""
+    if !from_env.is_empty() {
+        return from_env
+    }
+    let exists = std.sys.Fs.exists(local_rel) catch {
+        std.sys.IoError { .. } => false
+    }
+    if exists {
+        return local_rel.clone()
+    }
+    bin_name.clone()
+}
+
+fn grab_parse_field(out: str, prefix: str, fallback: str) -> str {
+    for tok in dive_core.split_words(out) {
+        if tok.starts_with(prefix) {
+            return tok[prefix.len()..tok.len()].clone()
+        }
+    }
+    fallback.clone()
+}
+
+pub fn run_live_watch(cfg: dive_core.DiveConfig, max_frames: u64, interval_ms: u64, calm_needed: u64) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let grab_bin = resolve_helper("DIVE_GRAB_BIN", "build/dive_grab", "dive_grab")
+    let frames = if max_frames == 0 { 6 } else { max_frames }
+    let calm_req = if calm_needed == 0 { 2 } else { calm_needed }
+    let frame_a = "/tmp/dive_watch_a.pgm"
+    let frame_b = "/tmp/dive_watch_b.pgm"
+
+    let (ok0, meta0) = run_argv(grab_bin, ["--meta", frame_a.clone()])
+    if !ok0 {
+        println_out("WATCH_UNAVAILABLE (${meta0} — is DISPLAY set and dive_grab built?)")
+        return false
+    }
+    let prev_win = grab_parse_field(meta0, "win=", "0")
+    let grab0_us = grab_parse_field(meta0, "grab_us=", "0")
+    let mode = grab_parse_field(meta0, "mode=", "xshm")
+
+    let worker = dive_core.worker_spawn(cfg.qasida_bin) catch {
+        std.sys.IoError { .. } => {
+            println_out("WATCH_ERROR failed to start persistent qasida_core serve worker")
+            return false
+        }
+    }
+    if !dive_core.worker_ping(mut worker) {
+        dive_core.worker_close(move worker)
+        println_out("WATCH_ERROR qasida_core worker did not respond to PING")
+        return false
+    }
+
+    println_out("WATCH_START mode=${mode} frames=${frames} interval_ms=${interval_ms} calm_needed=${calm_req} seed_grab_us=${grab0_us} win=${prev_win}")
+    let prev_path = frame_a
+    let curr_path = frame_b
+    let cur_win = prev_win
+    let calm: u64 = 0
+    let settled = false
+
+    for step in 1..=frames {
+        if interval_ms > 0 {
+            std.sys.Clock.sleep(std.time.millis(interval_ms.to_i64()))
+        }
+        let (okg, metag) = run_argv(grab_bin, ["--meta", curr_path.clone()])
+        if !okg {
+            println_out("WATCH_STEP step=${step} error=${metag}")
+            break
+        }
+        let grab_us = grab_parse_field(metag, "grab_us=", "0")
+        let next_win = grab_parse_field(metag, "win=", cur_win)
+        let pair = dive_core.CvFramePair {
+            prev_path: prev_path.clone(),
+            curr_path: curr_path.clone(),
+            prev_win: cur_win.clone(),
+            curr_win: next_win.clone(),
+        }
+        let d_opt = dive_core.worker_cv_diff(mut worker, pair)
+        match d_opt {
+            .Some(d) => {
+                if !d.changed && !d.window_switched {
+                    calm += 1
+                } else {
+                    calm = 0
+                }
+                println_out("WATCH_STEP step=${step} grab_us=${grab_us} qasida_us=${d.elapsed_us} changed=${d.changed} win_switch=${d.window_switched} tiles=${d.changed_tiles}/48 g_mad=${d.global_mad_milli} calm=${calm}/${calm_req} bbox=${d.bbox}")
+                if calm >= calm_req {
+                    println_out("WATCH_SETTLED step=${step} calm=${calm}/${calm_req}")
+                    settled = true
+                    break
+                }
+            }
+            .None => {
+                println_out("WATCH_STEP step=${step} cv_error=worker_diff_failed")
+            }
+        }
+        let tmp = prev_path.clone()
+        prev_path = curr_path.clone()
+        curr_path = tmp
+        cur_win = next_win.clone()
+    }
+
+    dive_core.worker_close(move worker)
+    if !settled {
+        println_out("WATCH_DONE settled=false calm=${calm}/${calm_req}")
+    }
+    settled
+}
+
+pub fn run_a11y_list(limit: u64) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let bin = resolve_helper("DIVE_A11Y_BIN", "build/dive_a11y", "dive_a11y")
+    let lim = if limit == 0 { 30 } else { limit }
+    let (ok, out) = run_argv(bin, ["--limit", "${lim}"])
+    if ok && !out.is_empty() {
+        return out
+    }
+    if out.is_empty() {
+        return "A11Y_UNAVAILABLE (build/dive_a11y returned empty output)"
+    }
+    out
+}
+
+pub fn run_a11y_click(target: str) -> (bool, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let bin = resolve_helper("DIVE_A11Y_BIN", "build/dive_a11y", "dive_a11y")
+    run_argv(bin, ["--click", target.clone()])
+}

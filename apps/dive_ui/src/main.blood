@@ -16,16 +16,21 @@ fn notch_css() -> str {
     "#dive-pill { background-color: #050507; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 18px; padding: 0px; }
 #dive-inner { padding: 12px 16px 14px 16px; }
 .dive-goal { color: #f4f4f5; font-size: 13.5px; font-weight: 500; }
-.dive-caption { color: #ffffff; font-size: 20px; font-weight: 700; padding: 12px 8px 6px 8px; }
+.dive-caption { color: #ffffff; font-size: 20px; font-weight: 700; padding: 10px 8px 4px 8px; }
 .dive-stop-circle { background-image: none; background-color: #1c1c21; color: #f05a5a; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 999px; font-size: 11px; padding: 0px; min-width: 28px; min-height: 28px; box-shadow: none; }
 .dive-stop-circle:hover { background-image: none; background-color: #2f171a; color: #ff6b6b; }
 #dive-entry { background-image: none; background-color: #111116; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px; padding: 7px 12px; font-size: 12px; box-shadow: none; }
 #dive-entry:focus { border-color: #60a5fa; }
 .dive-chk { color: #d4d4d8; font-size: 11px; }
-.dive-chip { background-image: none; background-color: #18181f; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 999px; padding: 4px 11px; font-size: 11px; font-weight: 600; box-shadow: none; text-shadow: none; }
+.dive-chip { background-image: none; background-color: #18181f; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 999px; padding: 3px 9px; font-size: 10.5px; font-weight: 600; box-shadow: none; text-shadow: none; }
 .dive-chip:hover { background-image: none; background-color: #272732; color: #ffffff; border-color: rgba(255, 255, 255, 0.25); }
+.stage-idle { background-color: #111116; color: #71717a; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 3px 8px; font-family: monospace; font-size: 10px; font-weight: 600; }
+.stage-ok { background-color: #0b231b; color: #6ee7b7; border: 1px solid rgba(110,231,183,0.35); border-radius: 8px; padding: 3px 8px; font-family: monospace; font-size: 10px; font-weight: 600; }
+.stage-block { background-color: #2a1c08; color: #fcd34d; border: 1px solid rgba(252,211,77,0.40); border-radius: 8px; padding: 3px 8px; font-family: monospace; font-size: 10px; font-weight: 600; }
+.stage-err { background-color: #2b1114; color: #fca5a5; border: 1px solid rgba(252,165,165,0.40); border-radius: 8px; padding: 3px 8px; font-family: monospace; font-size: 10px; font-weight: 600; }
+.stage-arrow { color: #52525b; font-size: 10px; }
 #dive-output, #dive-output text { background-image: none; background-color: #09090d; color: #e4e4e7; font-family: monospace; font-size: 11px; padding: 6px; }
-#dive-prov button { background-image: none; background-color: #18181f; color: #e4e4e7; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 2px 8px; font-size: 11px; }
+#dive-prov button { background-image: none; background-color: #18181f; color: #e4e4e7; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 2px 7px; font-size: 10.5px; }
 .dive-meta { color: #71717a; font-size: 10px; padding-top: 2px; }
 scrolledwindow { background-color: #09090d; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 10px; }"
 }

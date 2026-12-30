@@ -229,22 +229,23 @@ pub fn execute_utterance_warm(mut sess: DiveSession, mut worker: dive_core.Qasid
 
         let t_val = std.sys.Clock.now()
         let verdict = dive_core.worker_validate(mut worker, route.kind, route.target)
-        let qasida_us = route_us + elapsed_us_since(t_val)
+        let val_us = elapsed_us_since(t_val)
+        let qasida_us = route_us + val_us
         if !verdict.allowed {
             append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "safety-deny", summary: "${route.kind}:${verdict.reason}", qasida_us: qasida_us, tool_us: 0, model_us: 0, ok: false })
-            return StepOutput { ok: false, source: "qasida-safety", action: route.kind, message: "DENIED: ${verdict.reason}", compacted: false }
+            return StepOutput { ok: false, source: "qasida-safety", action: route.kind, message: "DENIED: ${verdict.reason} [route=${route_us}us val=${val_us}us tool=0us]", compacted: false }
         }
         let consent = check_consent(verdict.kind, verdict.value, ConsentPolicy { strict: sess.cfg.consent_strict, dry_run: sess.cfg.dry_run, auto_approve: sess.auto_approve })
         if !consent.allowed {
             append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "consent-block", summary: consent.reason.clone(), qasida_us: qasida_us, tool_us: 0, model_us: 0, ok: false })
-            return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason}", compacted: false }
+            return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason} [route=${route_us}us val=${val_us}us tool=0us]", compacted: false }
         }
         let t_tool = std.sys.Clock.now()
         let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
         let tool_us = elapsed_us_since(t_tool)
         let compacted = maybe_precompact(mut sess, "${verdict.kind}=${verdict.value}")
         append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "warm-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: 0, ok: res.ok })
-        return StepOutput { ok: res.ok, source: "qasida-warm", action: "${verdict.kind}:${verdict.value}", message: "${res.message} [qasida=${qasida_us}us]", compacted: compacted }
+        return StepOutput { ok: res.ok, source: "qasida-warm", action: "${verdict.kind}:${verdict.value}", message: "${res.message} [route=${route_us}us val=${val_us}us tool=${tool_us}us qasida=${qasida_us}us]", compacted: compacted }
     }
 
     // Fallback to planner for multi-step commands

@@ -19,13 +19,21 @@ fn join_args(args: [str], start: u64) -> str {
     std.text.join(parts, " ")
 }
 
-fn cmd_doctor(cfg: dive_core.DiveConfig) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    println_out("blood-qasida-dive doctor")
-    println_out("  blood_layer : Blood 0.0.28 (dive_core + dive_agent)")
+fn cmd_doctor(cfg: dive_core.DiveConfig) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    println_out("blood-qasida-dive doctor (v0.5.0)")
+    println_out("  blood_layer : Blood 0.0.28 (dive_core + dive_agent + dive_ui)")
     let qver = dive_core.qasida_version(cfg.qasida_bin)
     println_out("  qasida_bin  : ${cfg.qasida_bin} (${qver})")
     let (qok, qself) = dive_core.qasida_selftest(cfg.qasida_bin)
     println_out("  qasida_test : ${if qok { qself } else { "FAIL" }}")
+
+    let grab_bin = resolve_helper("DIVE_GRAB_BIN", "build/dive_grab", "dive_grab")
+    let grab_ok = (std.sys.Fs.exists(grab_bin) catch { std.sys.IoError { .. } => false }) || which_ok(grab_bin)
+    println_out("  helper:dive_grab : ${if grab_ok { "${grab_bin} (MIT-SHM X11 96x54)" } else { "missing (run make all)" }}")
+
+    let a11y_bin = resolve_helper("DIVE_A11Y_BIN", "build/dive_a11y", "dive_a11y")
+    let a11y_ok = (std.sys.Fs.exists(a11y_bin) catch { std.sys.IoError { .. } => false }) || which_ok(a11y_bin)
+    println_out("  helper:dive_a11y : ${if a11y_ok { "${a11y_bin} (AT-SPI2 element tree)" } else { "missing (run make all)" }}")
 
     for tool in ["xdotool", "wmctrl", "xdg-open", "scrot", "ffmpeg", "wpctl", "pactl", "playerctl", "curl", "whisper-cli"] {
         let present = which_ok(tool)
@@ -35,7 +43,7 @@ fn cmd_doctor(cfg: dive_core.DiveConfig) needs { std.sys.Env, std.sys.Process, s
     println_out("  DISPLAY     : ${display}")
     println_out("  provider    : ${cfg.provider} (model=${cfg.model})")
     let key_set = !(std.sys.Env.var("DIVE_API_KEY") ?? "").is_empty()
-    println_out("  DIVE_API_KEY: ${if key_set { "set" } else { "unset (mock mode active)" }}")
+    println_out("  DIVE_API_KEY: ${if key_set { "set" } else { "unset (mock/ollama offline ready)" }}")
     println_out("  trace_path  : ${cfg.trace_path}")
 }
 
@@ -72,7 +80,103 @@ fn cmd_steer(cfg: dive_core.DiveConfig, raw: str) needs { std.sys.Stdio } {
     println_out("FINAL   \"${last_text}\" -> ${fin.kind} rev=${fin.revision} delta=\"${fin.delta}\"")
 }
 
-fn cmd_repl(cfg: dive_core.DiveConfig, auto_approve: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn handle_framed_line(mut sess: DiveSession, mut worker: dive_core.QasidaWorker, cmd: str, rev: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let t0 = std.sys.Clock.now()
+    if cmd.starts_with("CMD\t") {
+        let name = cmd[4..cmd.len()].trim()
+        if name == "doctor" {
+            cmd_doctor(sess.cfg)
+            println_out("END_REPLY\t1\tdoctor\tdoctor\t${elapsed_us_since(t0)}")
+            return
+        }
+        if name == "pointer" {
+            let p = get_pointer_context()
+            if p.ok {
+                println_out("POINTER x=${p.x} y=${p.y} window=${p.window_id} title=\"${p.window_title}\"")
+                println_out("END_REPLY\t1\tpointer\tpointer\t${elapsed_us_since(t0)}")
+            } else {
+                println_out("POINTER unavailable (no DISPLAY or xdotool failed)")
+                println_out("END_REPLY\t0\tpointer\tpointer\t${elapsed_us_since(t0)}")
+            }
+            return
+        }
+        if name == "windows" {
+            let wins = list_windows()
+            println_out(format_ui_tree(wins.view_of()))
+            println_out("END_REPLY\t1\tui-tree\twindows\t${elapsed_us_since(t0)}")
+            return
+        }
+        if name == "a11y" {
+            println_out(run_a11y_list(25))
+            println_out("END_REPLY\t1\tat-spi2\ta11y\t${elapsed_us_since(t0)}")
+            return
+        }
+        if name == "watch" {
+            let ok = run_live_watch(sess.cfg, 4, 60, 2)
+            println_out("END_REPLY\t${if ok { "1" } else { "0" }}\tmit-shm-cv\twatch\t${elapsed_us_since(t0)}")
+            return
+        }
+        if name == "bench" {
+            run_ipc_bench(sess.cfg, 20)
+            println_out("END_REPLY\t1\tbench\tbench\t${elapsed_us_since(t0)}")
+            return
+        }
+        if name == "trace" {
+            println_out(read_recent_trace(sess.cfg.trace_path, 8))
+            println_out("END_REPLY\t1\ttrace\ttrace\t${elapsed_us_since(t0)}")
+            return
+        }
+        if name == "providers" {
+            println_out(format_provider_table())
+            println_out("END_REPLY\t1\tproviders\tproviders\t${elapsed_us_since(t0)}")
+            return
+        }
+        if name == "agenda" {
+            println_out(agenda_format(sess.agenda))
+            println_out("END_REPLY\t1\tagenda\tagenda\t${elapsed_us_since(t0)}")
+            return
+        }
+        if name == "stop" {
+            let out = execute_utterance_warm(mut sess, mut worker, "stop", rev)
+            println_out("[${out.source}] ${out.action} -> ${out.message}")
+            println_out("END_REPLY\t1\t${out.source}\t${out.action}\t${elapsed_us_since(t0)}")
+            return
+        }
+        println_out("unknown framed CMD: ${name}")
+        println_out("END_REPLY\t0\terror\tunknown\t${elapsed_us_since(t0)}")
+        return
+    }
+
+    if cmd.starts_with("RUN\t") {
+        let parts = cmd.split("\t")
+        if parts.len() >= 5 {
+            sess.cfg.dry_run = parts[1] != "1"
+            sess.auto_approve = parts[2] == "1"
+            let prov = parts[3].trim()
+            if !prov.is_empty() {
+                sess.cfg.provider = prov
+            }
+            let text_parts: Vec<str> = []
+            for k in 4..parts.len() {
+                text_parts.push(parts[k].clone())
+            }
+            let utt = std.text.join(text_parts, " ")
+            let out = execute_utterance_warm(mut sess, mut worker, utt, rev)
+            println_out("[${out.source}] ${out.action} -> ${out.message}")
+            if out.compacted {
+                println_out("[pre-compaction] rolled context window (count=${sess.precompact_count})")
+            }
+            println_out("END_REPLY\t${if out.ok { "1" } else { "0" }}\t${out.source}\t${out.action}\t${elapsed_us_since(t0)}")
+            return
+        }
+    }
+
+    let out = execute_utterance_warm(mut sess, mut worker, cmd, rev)
+    println_out("[${out.source}] ${out.action} -> ${out.message}")
+    println_out("END_REPLY\t${if out.ok { "1" } else { "0" }}\t${out.source}\t${out.action}\t${elapsed_us_since(t0)}")
+}
+
+priv fn cmd_repl(cfg: dive_core.DiveConfig, auto_approve: bool, framed: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let worker = dive_core.worker_spawn(cfg.qasida_bin) catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("repl: failed to start persistent qasida_core serve worker")
@@ -87,7 +191,11 @@ fn cmd_repl(cfg: dive_core.DiveConfig, auto_approve: bool) needs { std.sys.Clock
     }
     let sess = new_session(cfg)
     sess.auto_approve = auto_approve
-    println_out("blood-qasida-dive 0.4.0 REPL — warm QasidaWorker active (type 'quit' or EOF to exit)")
+    if framed {
+        println_out("READY\t0.5.0")
+    } else {
+        println_out("blood-qasida-dive 0.5.0 REPL — warm QasidaWorker active (type 'quit' or EOF to exit)")
+    }
     let buf = std.bytes.Bytes.new()
     loop (rev: u64 = 1) {
         buf.clear()
@@ -113,8 +221,30 @@ fn cmd_repl(cfg: dive_core.DiveConfig, auto_approve: bool) needs { std.sys.Clock
                 println_out("bye")
                 return
             }
+            if framed {
+                handle_framed_line(mut sess, mut worker, cmd, rev)
+                continue
+            }
             if cmd == "agenda" {
                 println_out(agenda_format(sess.agenda))
+                continue
+            }
+            if cmd == "windows" {
+                let wins = list_windows()
+                println_out(format_ui_tree(wins.view_of()))
+                continue
+            }
+            if cmd == "a11y" {
+                println_out(run_a11y_list(25))
+                continue
+            }
+            if cmd == "providers" {
+                println_out(format_provider_table())
+                continue
+            }
+            if cmd == "pointer" {
+                let p = get_pointer_context()
+                println_out(if p.ok { "POINTER x=${p.x} y=${p.y} window=${p.window_id} title=\"${p.window_title}\"" } else { "POINTER unavailable" })
                 continue
             }
             let out = execute_utterance_warm(mut sess, mut worker, cmd, rev)
@@ -133,10 +263,14 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     let cfg = dive_core.default_config()
 
     if args.len() == 0 {
-        println_out("blood-qasida-dive 0.4.0 — Hybrid Blood 0.0.28 + Qasida 3.0.1 Desktop Agent")
+        println_out("blood-qasida-dive 0.5.0 — Hybrid Blood 0.0.28 + Qasida 3.0.1 Desktop Agent")
         println_out("Usage:")
-        println_out("  dive_agent repl [--live] [--yes] [--provider mock|openai|opencode|claude|codex]")
+        println_out("  dive_agent repl [--live] [--yes] [--framed] [--provider mock|ollama|groq|cerebras|openrouter|openai|opencode|claude|codex]")
         println_out("  dive_agent doctor")
+        println_out("  dive_agent providers")
+        println_out("  dive_agent watch [frames] [interval_ms] [calm_needed]")
+        println_out("  dive_agent a11y [limit]")
+        println_out("  dive_agent a11y-click <name_substr>")
         println_out("  dive_agent pointer")
         println_out("  dive_agent windows")
         println_out("  dive_agent wait-for <title_substr> [max_polls]")
@@ -146,7 +280,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         println_out("  dive_agent validate <kind> <value>")
         println_out("  dive_agent cv-diff <prev.pgm|ppm> <curr.pgm|ppm> [prev_win] [curr_win]")
         println_out("  dive_agent cv-settle <calm_needed> <f0> <f1> [f2 ...]")
-        println_out("  dive_agent run [--live] [--yes] [--provider mock|openai|opencode|claude|codex] <instruction...>")
+        println_out("  dive_agent run [--live] [--yes] [--provider <name>] <instruction...>")
         println_out("  dive_agent steer \"open | open youtube and | open youtube and go to blood\"")
         println_out("  dive_agent agenda-demo")
         println_out("  dive_agent trace [limit]")
@@ -157,18 +291,22 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     let cmd = args[0].clone()
     if cmd == "version" {
         let qver = dive_core.qasida_version(cfg.qasida_bin)
-        println_out("blood-qasida-dive 0.4.0 (Blood 0.0.28 + ${qver})")
+        println_out("blood-qasida-dive 0.5.0 (Blood 0.0.28 + ${qver})")
         return 0
     }
     if cmd == "repl" {
         let idx: u64 = 1
         let auto_approve = false
+        let framed = false
         while idx < args.len() {
             if args[idx] == "--live" {
                 cfg.dry_run = false
                 idx += 1
             } else if args[idx] == "--yes" {
                 auto_approve = true
+                idx += 1
+            } else if args[idx] == "--framed" {
+                framed = true
                 idx += 1
             } else if args[idx] == "--provider" && idx + 1 < args.len() {
                 cfg.provider = args[idx + 1].clone()
@@ -177,12 +315,66 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
                 idx += 1
             }
         }
-        cmd_repl(cfg, auto_approve)
+        cmd_repl(cfg, auto_approve, framed)
         return 0
     }
     if cmd == "doctor" {
         cmd_doctor(cfg)
         return 0
+    }
+    if cmd == "providers" {
+        println_out(format_provider_table())
+        return 0
+    }
+    if cmd == "watch" {
+        let frames: u64 = if args.len() >= 2 {
+            std.num.parse_u64(args[1]) catch {
+                std.Malformed { .. } => 6
+                std.Overflow { .. } => 6
+            }
+        } else {
+            6
+        }
+        let interval_ms: u64 = if args.len() >= 3 {
+            std.num.parse_u64(args[2]) catch {
+                std.Malformed { .. } => 80
+                std.Overflow { .. } => 80
+            }
+        } else {
+            80
+        }
+        let calm_needed: u64 = if args.len() >= 4 {
+            std.num.parse_u64(args[3]) catch {
+                std.Malformed { .. } => 2
+                std.Overflow { .. } => 2
+            }
+        } else {
+            2
+        }
+        let ok = run_live_watch(cfg, frames, interval_ms, calm_needed)
+        return if ok { 0 } else { 1 }
+    }
+    if cmd == "a11y" {
+        let lim: u64 = if args.len() >= 2 {
+            std.num.parse_u64(args[1]) catch {
+                std.Malformed { .. } => 30
+                std.Overflow { .. } => 30
+            }
+        } else {
+            30
+        }
+        println_out(run_a11y_list(lim))
+        return 0
+    }
+    if cmd == "a11y-click" {
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: dive_agent a11y-click <name_substr>")
+            return 2
+        }
+        let target = join_args(args.view_of(), 1)
+        let (ok, msg) = run_a11y_click(target)
+        println_out(msg)
+        return if ok { 0 } else { 1 }
     }
     if cmd == "pointer" {
         let p = get_pointer_context()

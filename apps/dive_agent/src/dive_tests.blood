@@ -109,3 +109,33 @@ test "consent gate blocks high-risk live actions unless approved" {
     let type_live = check_consent("type", "rm -rf /", ConsentPolicy { strict: true, dry_run: false, auto_approve: false })
     assert !type_live.allowed
 }
+
+test "provider presets resolve fast endpoints and local ollama without key" {
+    let base_cfg = dive_core.DiveConfig {
+        qasida_bin: "build/qasida_core",
+        provider: "groq",
+        model: "gemini-helium-low",
+        api_base: "https://api.openai.com/v1",
+        dry_run: true,
+        consent_strict: true,
+        steer_stride: 3,
+        compact_at_turn: 7,
+        compact_window: 10,
+        settle_calm_frames: 2,
+        trace_path: "/tmp/dive_test_trace.jsonl",
+    }
+    let groq = resolve_provider_preset(base_cfg)
+    assert groq.name == "groq"
+    assert groq.needs_key
+    assert groq.api_base.contains("groq.com")
+
+    let ollama_cfg = dive_core.DiveConfig { provider: "ollama", ..base_cfg }
+    let ollama = resolve_provider_preset(ollama_cfg)
+    assert ollama.name == "ollama"
+    assert !ollama.needs_key
+    assert ollama.api_base.contains("127.0.0.1:11434")
+
+    let act = parse_action_text("ACTION: window_op snap_left")
+    assert act.kind == "window_op"
+    assert act.value == "snap_left"
+}
