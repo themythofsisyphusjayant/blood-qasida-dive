@@ -2,6 +2,7 @@ build/
 dist/
 *.o
 *.c
+!apps/dive_ui/native/*.c
 *.pgm
 *.ppm
 .blood/
