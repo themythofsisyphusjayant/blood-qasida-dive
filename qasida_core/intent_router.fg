@@ -278,6 +278,47 @@ fn route_intent(raw: str) -> RouteResult {
         return route_hit("screenshot", "screen", 96, "local_capture");
     }
 
+    // Window tiling & desktop awareness (0 LLM turns — instant local X11 dispatch)
+    if clean == "snap left" || clean == "tile left" || clean == "move window left" || clean == "half left" {
+        return route_hit("window_op", "snap_left", 98, "local_window_tile");
+    }
+    if clean == "snap right" || clean == "tile right" || clean == "move window right" || clean == "half right" {
+        return route_hit("window_op", "snap_right", 98, "local_window_tile");
+    }
+    if clean == "maximize" || clean == "maximize window" || clean == "full screen" || clean == "fullscreen" {
+        return route_hit("window_op", "maximize", 98, "local_window_tile");
+    }
+    if clean == "minimize" || clean == "minimize window" || clean == "hide window" {
+        return route_hit("window_op", "minimize", 97, "local_window_tile");
+    }
+    if clean == "list windows" || clean == "show windows" || clean == "what is open" || clean == "whats open" || clean == "what is on screen" {
+        return route_hit("window_op", "list", 97, "local_window_query");
+    }
+    if clean == "where is my pointer" || clean == "pointer location" || clean == "cursor position" || clean == "mouse position" {
+        return route_hit("window_op", "pointer", 97, "local_pointer_query");
+    }
+    if clean == "focus terminal" || clean == "switch to terminal" {
+        return route_hit("window_op", "focus:terminal", 96, "local_window_focus");
+    }
+    if clean == "focus editor" || clean == "switch to editor" || clean == "focus mousepad" {
+        return route_hit("window_op", "focus:mousepad", 96, "local_window_focus");
+    }
+    if clean == "focus browser" || clean == "switch to browser" || clean == "focus firefox" {
+        return route_hit("window_op", "focus:firefox", 96, "local_window_focus");
+    }
+    if clean == "next window" || clean == "switch window" || clean == "alt tab" {
+        return route_hit("key", "alt+Tab", 96, "local_window_switch");
+    }
+    if clean == "select all" {
+        return route_hit("key", "ctrl+a", 97, "local_input");
+    }
+    if clean == "save" || clean == "save file" || clean == "save this" {
+        return route_hit("key", "ctrl+s", 97, "local_input");
+    }
+    if clean == "address bar" || clean == "focus url bar" || clean == "focus address bar" {
+        return route_hit("key", "ctrl+l", 97, "local_input");
+    }
+
     // Workspaces 1..9
     if starts_with(clean, "workspace ") || starts_with(clean, "switch to workspace ") {
         let mut num_s: str = strip_prefix_once(clean, "switch to workspace ");

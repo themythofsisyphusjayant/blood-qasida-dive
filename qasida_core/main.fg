@@ -112,6 +112,15 @@ fn handle_serve_line(line: str) -> bool {
         println(format_delta(d, elapsed_us));
         return true;
     }
+    if op == "SETTLE" {
+        if len(cols) < 4 {
+            println("ERR\tusage: SETTLE\\t<calm_needed>\\t<f0>\\t<f1>\\t[f2...]");
+            return true;
+        }
+        let calm_needed: int = parse_int(cols[1]);
+        let _ = run_cv_settle(calm_needed, cols, 2);
+        return true;
+    }
     println("ERR\tunknown_op\t" + op);
     return true;
 }
@@ -169,7 +178,7 @@ fn run_selftest() -> int {
     c = settle_step(c, d_same);
     assert(c == 2, "two consecutive calm frames must reach streak=2");
 
-    // 5. Intent router: fast-path commands + multi-step fallback to LLM
+    // 5. Intent router: fast-path commands + window_op + multi-step fallback to LLM
     let r_dl: RouteResult = route_intent("Can you open Downloads?");
     assert(r_dl.matched && r_dl.kind == "open_path" && r_dl.target == "~/Downloads", "open Downloads must match");
 
@@ -181,6 +190,12 @@ fn run_selftest() -> int {
 
     let r_hold: RouteResult = route_intent("open");
     assert(r_hold.matched && r_hold.kind == "prepare", "incomplete lead-in must emit prepare");
+
+    let r_snap: RouteResult = route_intent("snap left");
+    assert(r_snap.matched && r_snap.kind == "window_op" && r_snap.target == "snap_left", "snap left must route locally");
+
+    let r_focus: RouteResult = route_intent("focus editor");
+    assert(r_focus.matched && r_focus.kind == "window_op" && r_focus.target == "focus:mousepad", "focus editor must route locally");
 
     let r_llm: RouteResult = route_intent("open youtube and search for blood language");
     assert(!r_llm.matched && r_llm.kind == "llm", "multi-step command must go to LLM");
@@ -207,7 +222,13 @@ fn run_selftest() -> int {
     let v_click_bad: SafetyVerdict = validate_action("click", "99999,10");
     assert(!v_click_bad.allowed, "out-of-bounds click must be denied");
 
-    println("SELFTEST\tOK\tchecks=18");
+    let v_wop_ok: SafetyVerdict = validate_action("window_op", "snap_left");
+    assert(v_wop_ok.allowed, "snap_left window_op must be endorsed");
+
+    let v_wop_bad: SafetyVerdict = validate_action("window_op", "destroy_all");
+    assert(!v_wop_bad.allowed, "unknown window_op must be denied");
+
+    println("SELFTEST\tOK\tchecks=22");
     return 0;
 }
 
@@ -220,7 +241,7 @@ fn main() -> int {
     let cmd: str = argv[0];
 
     if cmd == "version" {
-        println("qasida_core\t0.2.0\tqasida=3.0.1");
+        println("qasida_core\t0.4.0\tqasida=3.0.1");
         return 0;
     }
     if cmd == "selftest" {

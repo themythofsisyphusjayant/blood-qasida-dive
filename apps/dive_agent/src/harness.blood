@@ -184,3 +184,95 @@ pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> Ste
     append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "planner-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: model_us, ok: res.ok })
     StepOutput { ok: res.ok, source: "planner:${sess.cfg.provider}", action: "${verdict.kind}:${verdict.value}", message: "[task #${task_id}] ${res.message}", compacted: compacted }
 }
+
+pub fn execute_utterance_warm(mut sess: DiveSession, mut worker: dive_core.QasidaWorker, utterance: str, rev: u64) -> StepOutput needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let t_route = std.sys.Clock.now()
+    let route = dive_core.worker_route(mut worker, utterance)
+    let route_us = elapsed_us_since(t_route)
+    let ts_ms = std.sys.Clock.now() / 1000000
+
+    if route.matched {
+        if route.kind == "prepare" {
+            return StepOutput { ok: true, source: "qasida-warm", action: "prepare", message: "holding incomplete lead-in; session ready", compacted: false }
+        }
+        if route.kind == "control" {
+            if route.target == "stop" {
+                agenda_clear(mut sess.agenda)
+                sess.held = false
+                return StepOutput { ok: true, source: "qasida-warm", action: "stop", message: "stopped active run and cleared agenda", compacted: false }
+            }
+            if route.target == "hold" {
+                sess.held = true
+                return StepOutput { ok: true, source: "qasida-warm", action: "hold", message: "holding pending actions", compacted: false }
+            }
+            if route.target == "resume" {
+                sess.held = false
+                let active = agenda_active(sess.agenda)
+                let msg = if active is .Some(t) { "resumed #${t.id}: ${t.goal}" } else { "resumed (agenda empty)" }
+                return StepOutput { ok: true, source: "qasida-warm", action: "resume", message: msg, compacted: false }
+            }
+            if route.target == "scratch_that" {
+                let (dropped, resumed) = agenda_complete_or_scratch(mut sess.agenda)
+                let msg = match (dropped, resumed) {
+                    (.Some(d), .Some(r)) => "scratched #${d.id} (${d.goal}); resumed #${r.id} (${r.goal})"
+                    (.Some(d), .None) => "scratched #${d.id} (${d.goal}); agenda empty"
+                    _ => "nothing to scratch"
+                }
+                return StepOutput { ok: true, source: "qasida-warm", action: "scratch_that", message: msg, compacted: false }
+            }
+            if route.target == "drop_previous" {
+                let removed = agenda_drop_previous(mut sess.agenda)
+                let msg = if removed is .Some(t) { "dropped paused #${t.id} (${t.goal})" } else { "no previous paused task" }
+                return StepOutput { ok: true, source: "qasida-warm", action: "drop_previous", message: msg, compacted: false }
+            }
+        }
+
+        let t_val = std.sys.Clock.now()
+        let verdict = dive_core.worker_validate(mut worker, route.kind, route.target)
+        let qasida_us = route_us + elapsed_us_since(t_val)
+        if !verdict.allowed {
+            append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "safety-deny", summary: "${route.kind}:${verdict.reason}", qasida_us: qasida_us, tool_us: 0, model_us: 0, ok: false })
+            return StepOutput { ok: false, source: "qasida-safety", action: route.kind, message: "DENIED: ${verdict.reason}", compacted: false }
+        }
+        let consent = check_consent(verdict.kind, verdict.value, ConsentPolicy { strict: sess.cfg.consent_strict, dry_run: sess.cfg.dry_run, auto_approve: sess.auto_approve })
+        if !consent.allowed {
+            append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "consent-block", summary: consent.reason.clone(), qasida_us: qasida_us, tool_us: 0, model_us: 0, ok: false })
+            return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason}", compacted: false }
+        }
+        let t_tool = std.sys.Clock.now()
+        let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
+        let tool_us = elapsed_us_since(t_tool)
+        let compacted = maybe_precompact(mut sess, "${verdict.kind}=${verdict.value}")
+        append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "warm-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: 0, ok: res.ok })
+        return StepOutput { ok: res.ok, source: "qasida-warm", action: "${verdict.kind}:${verdict.value}", message: "${res.message} [qasida=${qasida_us}us]", compacted: compacted }
+    }
+
+    // Fallback to planner for multi-step commands
+    let task_id = agenda_push(mut sess.agenda, route.target, "")
+    let t_model = std.sys.Clock.now()
+    let step = plan_next(sess.cfg, route.target, sess.context_summary)
+    let model_us = elapsed_us_since(t_model)
+    if !step.ok {
+        return StepOutput { ok: false, source: "planner:${sess.cfg.provider}", action: "error", message: step.reply, compacted: false }
+    }
+    if step.kind == "reply" {
+        let compacted = maybe_precompact(mut sess, "reply:${step.reply}")
+        return StepOutput { ok: true, source: "planner:${sess.cfg.provider}", action: "reply", message: "[task #${task_id}] ${step.reply}", compacted: compacted }
+    }
+    let t_val = std.sys.Clock.now()
+    let verdict = dive_core.worker_validate(mut worker, step.kind, step.value)
+    let qasida_us = route_us + elapsed_us_since(t_val)
+    if !verdict.allowed {
+        return StepOutput { ok: false, source: "qasida-safety", action: step.kind, message: "DENIED planner action: ${verdict.reason}", compacted: false }
+    }
+    let consent = check_consent(verdict.kind, verdict.value, ConsentPolicy { strict: sess.cfg.consent_strict, dry_run: sess.cfg.dry_run, auto_approve: sess.auto_approve })
+    if !consent.allowed {
+        return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason}", compacted: false }
+    }
+    let t_tool = std.sys.Clock.now()
+    let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
+    let tool_us = elapsed_us_since(t_tool)
+    let compacted = maybe_precompact(mut sess, "plan:${verdict.kind}=${verdict.value}")
+    append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "warm-plan", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: model_us, ok: res.ok })
+    StepOutput { ok: res.ok, source: "planner:${sess.cfg.provider}", action: "${verdict.kind}:${verdict.value}", message: "[task #${task_id}] ${res.message} [qasida=${qasida_us}us]", compacted: compacted }
+}

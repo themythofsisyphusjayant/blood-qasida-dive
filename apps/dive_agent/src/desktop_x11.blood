@@ -160,6 +160,41 @@ pub fn dispatch_endorsed(kind: str, value: str, dry_run: bool) -> DispatchResult
         return DispatchResult { ok: ok, message: if ok { "captured ${out_path}" } else { err } }
     }
 
+    if kind == "window_op" {
+        if value == "list" {
+            let wins = list_windows()
+            return DispatchResult { ok: true, message: format_ui_tree(wins.view_of()) }
+        }
+        if value == "pointer" {
+            let p = get_pointer_context()
+            return DispatchResult { ok: p.ok, message: "POINTER x=${p.x} y=${p.y} window=${p.window_id} title=\"${p.window_title}\"" }
+        }
+        if value == "maximize" {
+            let (ok, err) = run_argv("wmctrl", ["-r", ":ACTIVE:", "-b", "add,maximized_vert,maximized_horz"])
+            return DispatchResult { ok: ok, message: if ok { "maximized active window" } else { err } }
+        }
+        if value == "minimize" {
+            let (ok, err) = run_argv("xdotool", ["getactivewindow", "windowminimize"])
+            return DispatchResult { ok: ok, message: if ok { "minimized active window" } else { err } }
+        }
+        if value == "snap_left" {
+            let _ = run_argv("wmctrl", ["-r", ":ACTIVE:", "-b", "remove,maximized_vert,maximized_horz"])
+            let (ok, err) = run_argv("wmctrl", ["-r", ":ACTIVE:", "-e", "0,0,32,640,960"])
+            return DispatchResult { ok: ok, message: if ok { "snapped active window left" } else { err } }
+        }
+        if value == "snap_right" {
+            let _ = run_argv("wmctrl", ["-r", ":ACTIVE:", "-b", "remove,maximized_vert,maximized_horz"])
+            let (ok, err) = run_argv("wmctrl", ["-r", ":ACTIVE:", "-e", "0,640,32,640,960"])
+            return DispatchResult { ok: ok, message: if ok { "snapped active window right" } else { err } }
+        }
+        if value.starts_with("focus:") {
+            let target = value[6..value.len()].clone()
+            let (ok, err) = run_argv("wmctrl", ["-a", target.clone()])
+            return DispatchResult { ok: ok, message: if ok { "focused window matching ${target}" } else { err } }
+        }
+        return DispatchResult { ok: false, message: "unsupported window_op: ${value}" }
+    }
+
     DispatchResult { ok: false, message: "unsupported action kind: ${kind}" }
 }
 

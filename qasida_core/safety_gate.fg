@@ -189,6 +189,19 @@ fn is_valid_screenshot(v: str) -> bool {
     return v == "screen" || v == "window" || v == "region";
 }
 
+fn is_valid_window_op(v: str) -> bool {
+    return v == "snap_left"
+        || v == "snap_right"
+        || v == "maximize"
+        || v == "minimize"
+        || v == "list"
+        || v == "pointer"
+        || v == "focus:terminal"
+        || v == "focus:mousepad"
+        || v == "focus:firefox"
+        || v == "focus:chromium";
+}
+
 fn validate_action(kind: str, raw_value: str) -> SafetyVerdict {
     // Wrap external/model value in Untrusted<str> before any endorsement
     let tainted: Untrusted<str> = untrusted(raw_value, "agent_input");
@@ -276,6 +289,13 @@ fn validate_action(kind: str, raw_value: str) -> SafetyVerdict {
             return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_capture_mode" };
         }
         return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_capture_mode" };
+    }
+    if kind == "window_op" {
+        if is_valid_window_op(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_window_op);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "allowlisted_window_op" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "window_op_not_allowlisted" };
     }
     // Raw shell execution is always denied by default in the Qasida safety gate
     return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "denied_action_kind" };

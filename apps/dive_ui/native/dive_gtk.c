@@ -32,11 +32,15 @@ typedef struct {
     GtkWidget *output;
     GtkWidget *live_chk;
     GtkWidget *yes_chk;
+    GtkWidget *prov_combo;
+    GtkWidget *meta_lbl;
     GtkWidget *aura_area;
+    GtkWidget *hdr_box;
     char *agent_bin;
     char *status_text;
     DiveState state;
     double t;
+    int mode; // 0 = compact, 1 = expanded drawer, 2 = acting card, 3 = mini orb
     gboolean expanded;
     int collapsed_w;
     int expanded_w;
@@ -44,6 +48,38 @@ typedef struct {
 } DiveNotchCtx;
 
 static DiveNotchCtx *g_ctx = NULL;
+
+static void apply_rounded_shape(GtkWidget *win, int width, int height, int radius) {
+    if (!win || width <= 4 || height <= 4) return;
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_A1, width, height);
+    cairo_t *cr = cairo_create(surf);
+    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
+    cairo_paint(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+    double r = (double)radius;
+    if (r > width * 0.5) r = width * 0.5;
+    if (r > height * 0.5) r = height * 0.5;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, width - r, r, r, -M_PI * 0.5, 0.0);
+    cairo_arc(cr, width - r, height - r, r, 0.0, M_PI * 0.5);
+    cairo_arc(cr, r, height - r, r, M_PI * 0.5, M_PI);
+    cairo_arc(cr, r, r, r, M_PI, 1.5 * M_PI);
+    cairo_close_path(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, 1);
+    cairo_fill(cr);
+    cairo_destroy(cr);
+
+    cairo_region_t *reg = gdk_cairo_region_create_from_surface(surf);
+    gtk_widget_shape_combine_region(win, reg);
+    cairo_region_destroy(reg);
+    cairo_surface_destroy(surf);
+}
+
+static void on_win_size_alloc(GtkWidget *win, GtkAllocation *alloc, gpointer data) {
+    (void)data;
+    if (!alloc) return;
+    apply_rounded_shape(win, alloc->width, alloc->height, 18);
+}
 
 static char *dup_slice(const uint8_t *ptr, size_t len) {
     if (!ptr || len == 0) {
@@ -371,16 +407,27 @@ static void on_entry_activate(GtkEntry *entry, gpointer data) {
     gboolean live = ctx->live_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->live_chk));
     gboolean yes = ctx->yes_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->yes_chk));
 
-    char *argv[8];
+    char *argv[10];
     int i = 0;
     argv[i++] = ctx->agent_bin;
     argv[i++] = "run";
     if (live) argv[i++] = "--live";
     if (yes) argv[i++] = "--yes";
+    const char *prov = ctx->prov_combo ? gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(ctx->prov_combo)) : NULL;
+    if (prov && prov[0] && strcmp(prov, "mock") != 0) {
+        argv[i++] = "--provider";
+        argv[i++] = (char *)prov;
+    }
     argv[i++] = (char *)text;
     argv[i] = NULL;
 
     run_agent_argv(ctx, argv, live ? "Done" : "Dry-run", text);
+    if (ctx->meta_lbl) {
+        char mbuf[160];
+        snprintf(mbuf, sizeof(mbuf), "provider=%s  ·  mode=%s  ·  Untrusted<T> enforced  ·  Blood + Qasida", prov ? prov : "mock", live ? "live" : "dry-run");
+        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), mbuf);
+    }
+    if (prov) g_free((gchar *)prov);
 }
 
 static void on_quick_cmd(GtkWidget *w, gpointer data) {
@@ -495,12 +542,13 @@ void dgtk_launch_notch(
 
     g_signal_connect(win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
     g_signal_connect(win, "key-press-event", G_CALLBACK(on_key_esc), NULL);
+    g_signal_connect(win, "size-allocate", G_CALLBACK(on_win_size_alloc), ctx);
 
     GtkWidget *pill = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     gtk_widget_set_name(pill, "dive-pill");
     gtk_container_add(GTK_CONTAINER(win), pill);
 
-    // Top OpenAI Skydive / Muse aurora ribbon (2px glowing spectrum bar)
+    // Top OpenAI Skydive / Muse aurora ribbon (3px glowing spectrum bar)
     GtkWidget *aura = gtk_drawing_area_new();
     gtk_widget_set_size_request(aura, -1, 3);
     g_signal_connect(aura, "draw", G_CALLBACK(on_draw_aura), ctx);
@@ -516,7 +564,7 @@ void dgtk_launch_notch(
     gtk_box_pack_start(GTK_BOX(inner), hdr, FALSE, FALSE, 0);
 
     GtkWidget *avatar = gtk_drawing_area_new();
-    gtk_widget_set_size_request(avatar, 30, 30);
+    gtk_widget_set_size_request(avatar, mode == 3 ? 38 : 30, mode == 3 ? 38 : 30);
     g_signal_connect(avatar, "draw", G_CALLBACK(on_draw_avatar), ctx);
     gtk_box_pack_start(GTK_BOX(hdr), avatar, FALSE, FALSE, 0);
 
@@ -558,12 +606,22 @@ void dgtk_launch_notch(
 
     GtkWidget *entry = gtk_entry_new();
     gtk_widget_set_name(entry, "dive-entry");
-    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Ask Dive (e.g. \"open editor\", \"close window\", \"open youtube and...\")");
+    gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Ask Dive (e.g. \"snap left\", \"open editor\", \"close window\")");
     g_signal_connect(entry, "activate", G_CALLBACK(on_entry_activate), ctx);
     gtk_box_pack_start(GTK_BOX(body), entry, FALSE, FALSE, 0);
 
     GtkWidget *ctrl = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     gtk_box_pack_start(GTK_BOX(body), ctrl, FALSE, FALSE, 0);
+
+    GtkWidget *prov_combo = gtk_combo_box_text_new();
+    gtk_widget_set_name(prov_combo, "dive-prov");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "mock");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "openai");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "opencode");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "claude");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), "codex");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(prov_combo), 0);
+    gtk_box_pack_start(GTK_BOX(ctrl), prov_combo, FALSE, FALSE, 0);
 
     GtkWidget *live_chk = gtk_check_button_new_with_label("Live");
     gtk_style_context_add_class(gtk_widget_get_style_context(live_chk), "dive-chk");
@@ -601,6 +659,11 @@ void dgtk_launch_notch(
     gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(tv), 8);
     gtk_container_add(GTK_CONTAINER(scroll), tv);
 
+    GtkWidget *meta = gtk_label_new("provider=mock  ·  40 µs warm IPC  ·  Untrusted<T> enforced  ·  Blood + Qasida");
+    gtk_style_context_add_class(gtk_widget_get_style_context(meta), "dive-meta");
+    gtk_label_set_xalign(GTK_LABEL(meta), 0.0f);
+    gtk_box_pack_start(GTK_BOX(body), meta, FALSE, FALSE, 0);
+
     ctx->win = win;
     ctx->pill = pill;
     ctx->aura_area = aura;
@@ -614,6 +677,10 @@ void dgtk_launch_notch(
     ctx->output = tv;
     ctx->live_chk = live_chk;
     ctx->yes_chk = yes_chk;
+    ctx->prov_combo = prov_combo;
+    ctx->meta_lbl = meta;
+    ctx->hdr_box = hdr;
+    ctx->mode = mode;
 
     if (init_out && init_out[0]) set_output_text(ctx, init_out);
     free(init_out);
@@ -621,7 +688,15 @@ void dgtk_launch_notch(
     free(init_caption);
 
     gtk_widget_show_all(win);
-    if (mode == 2) {
+    if (mode == 3) {
+        // Mini Muse / Dynamic Island floating Avatar Orb pill
+        gtk_widget_hide(body);
+        gtk_widget_hide(caption);
+        gtk_widget_hide(stop_btn);
+        gtk_widget_hide(pill_area);
+        gtk_widget_set_size_request(pill, 178, -1);
+        position_top_center(win, 178);
+    } else if (mode == 2) {
         // Signature compact acting island (exact BUADive notch-action.png proportions!)
         gtk_widget_hide(body);
         gtk_widget_set_size_request(pill, 520, -1);
