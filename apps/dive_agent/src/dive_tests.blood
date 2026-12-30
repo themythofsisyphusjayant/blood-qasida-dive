@@ -90,3 +90,22 @@ test "pre-compaction triggers at turn 7 and rolls over at turn 10" {
     assert sess.turn_in_window == 0
     assert sess.context_summary.starts_with("rolled#1")
 }
+
+test "consent gate blocks high-risk live actions unless approved" {
+    let low = check_consent("open_path", "~/Downloads", ConsentPolicy { strict: true, dry_run: false, auto_approve: false })
+    assert low.allowed
+    assert low.risk == "low"
+
+    let close_live = check_consent("key", "alt+F4", ConsentPolicy { strict: true, dry_run: false, auto_approve: false })
+    assert !close_live.allowed
+    assert close_live.risk == "high"
+
+    let close_dry = check_consent("key", "alt+F4", ConsentPolicy { strict: true, dry_run: true, auto_approve: false })
+    assert close_dry.allowed
+
+    let close_yes = check_consent("key", "alt+F4", ConsentPolicy { strict: true, dry_run: false, auto_approve: true })
+    assert close_yes.allowed
+
+    let type_live = check_consent("type", "rm -rf /", ConsentPolicy { strict: true, dry_run: false, auto_approve: false })
+    assert !type_live.allowed
+}

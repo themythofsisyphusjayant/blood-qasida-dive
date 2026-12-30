@@ -94,7 +94,27 @@ echo "=== 5. Streaming ~3-word steerer & LIFO agenda ==="
 "$DIVE" steer "open | open youtube and | open youtube and go to | open youtube and go to blood"
 "$DIVE" agenda-demo
 
-echo "=== 6. Trace JSONL ==="
+echo "=== 6. v0.2.0 CV settle, persistent serve worker & consent gate ==="
+SETTLE_OUT="$("$DIVE" cv-settle 2 "$TMPDIR/f0.pgm" "$TMPDIR/f2.pgm" "$TMPDIR/f2.pgm" "$TMPDIR/f2.pgm")"
+echo "settle: $SETTLE_OUT"
+echo "$SETTLE_OUT" | grep -q "SETTLED"
+echo "$SETTLE_OUT" | grep -q "step=3"
+
+SERVE_OUT="$(printf 'PING\nROUTE\tscroll down\nVALIDATE\tkey\talt+F4\nQUIT\n' | "$QCORE" serve)"
+echo "serve:"
+echo "$SERVE_OUT"
+echo "$SERVE_OUT" | grep -q "PONG"
+echo "$SERVE_OUT" | grep -q "MATCH"
+echo "$SERVE_OUT" | grep -q "BYE"
+
+CONSENT_OUT="$("$DIVE" run --live "close window" || true)"
+echo "consent: $CONSENT_OUT"
+echo "$CONSENT_OUT" | grep -q "BLOCKED (high)"
+
+echo "=== 7. Pointer context (best-effort on headless DISPLAY) ==="
+"$DIVE" pointer || true
+
+echo "=== 8. Trace JSONL ==="
 "$DIVE" trace 5
 
 echo "=== ALL HYBRID CHECKS PASSED ==="

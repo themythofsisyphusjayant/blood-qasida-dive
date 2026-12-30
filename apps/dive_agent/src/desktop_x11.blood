@@ -162,3 +162,40 @@ pub fn dispatch_endorsed(kind: str, value: str, dry_run: bool) -> DispatchResult
 
     DispatchResult { ok: false, message: "unsupported action kind: ${kind}" }
 }
+
+pub struct PointerContext {
+    pub ok: bool
+    pub x: str
+    pub y: str
+    pub window_id: str
+    pub window_title: str
+}
+
+pub fn get_pointer_context() -> PointerContext needs { std.sys.Process } {
+    let (ok_loc, out_loc) = run_argv("xdotool", ["getmouselocation", "--shell"])
+    if !ok_loc {
+        return PointerContext { ok: false, x: "0", y: "0", window_id: "0", window_title: "(unavailable)" }
+    }
+    let px = "0"
+    let py = "0"
+    let wid = "0"
+    for line in out_loc.lines() {
+        let t = line.trim()
+        if t.starts_with("X=") {
+            px = t[2..t.len()].clone()
+        } else if t.starts_with("Y=") {
+            py = t[2..t.len()].clone()
+        } else if t.starts_with("WINDOW=") {
+            wid = t[7..t.len()].clone()
+        }
+    }
+    let (ok_title, title) = run_argv("xdotool", ["getactivewindow", "getwindowname"])
+    let wtitle = if ok_title && !title.is_empty() { title } else { "(no active window)" }
+    PointerContext {
+        ok: true,
+        x: px,
+        y: py,
+        window_id: wid,
+        window_title: wtitle,
+    }
+}

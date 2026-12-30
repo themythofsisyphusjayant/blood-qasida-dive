@@ -1,9 +1,11 @@
-// Qasida 3.0.1 — Native Vision, Intent & Safety Core for blood-qasida-dive
+// Qasida 3.0.1 — Native Vision, Intent & Safety Core for blood-qasida-dive (v0.2.0)
 //
 // Subcommands:
 //   qasida_core cv-diff <prev.pgm|ppm> <curr.pgm|ppm> [prev_win_id] [curr_win_id]
+//   qasida_core cv-settle <calm_needed> <f0> <f1> [f2 ...]
 //   qasida_core route <utterance...>
 //   qasida_core validate <action_kind> <value>
+//   qasida_core serve                 (persistent stdin/stdout tab-delimited worker)
 //   qasida_core selftest
 //   qasida_core version
 
@@ -25,6 +27,116 @@ fn join_from(argv: [str], start: int) -> str {
     return out;
 }
 
+fn settle_step(calm_count: int, delta: FrameDelta) -> int {
+    if delta.is_visual_change {
+        return 0;
+    }
+    return calm_count + 1;
+}
+
+fn run_cv_settle(calm_needed: int, paths: [str], start_idx: int) -> int {
+    let n: int = len(paths);
+    if n - start_idx < 2 {
+        println("ERR\tusage: qasida_core cv-settle <calm_needed> <f0> <f1> [f2 ...]");
+        return 2;
+    }
+    let t0: int = clock_micros();
+    let mut prev: LumaFrame = load_frame_from_pnm(paths[start_idx], 1);
+    let mut calm: int = 0;
+    let mut i: int = start_idx + 1;
+    let mut step: int = 0;
+    while i < n {
+        step = step + 1;
+        let curr: LumaFrame = load_frame_from_pnm(paths[i], 1);
+        let d: FrameDelta = compare_frames(prev, curr);
+        calm = settle_step(calm, d);
+        if calm >= calm_needed {
+            let elapsed_us: int = clock_micros() - t0;
+            println("SETTLED\tstep=" + fmt_int(step) + "\tcalm=" + fmt_int(calm) + "\tlast_tiles=" + fmt_int(d.changed_tiles) + "\ttotal_us=" + fmt_int(elapsed_us));
+            return 0;
+        }
+        prev = curr;
+        i = i + 1;
+    }
+    let elapsed_us: int = clock_micros() - t0;
+    println("UNSETTLED\tsteps=" + fmt_int(step) + "\tcalm=" + fmt_int(calm) + "\ttotal_us=" + fmt_int(elapsed_us));
+    return 1;
+}
+
+fn handle_serve_line(line: str) -> bool {
+    let cols: [str] = split(line, "\t");
+    if len(cols) == 0 {
+        return true;
+    }
+    let op: str = cols[0];
+    if op == "QUIT" {
+        println("BYE");
+        return false;
+    }
+    if op == "PING" {
+        println("PONG");
+        return true;
+    }
+    if op == "ROUTE" {
+        let mut text: str = "";
+        if len(cols) >= 2 {
+            text = cols[1];
+        }
+        let r: RouteResult = route_intent(text);
+        println(format_route(r));
+        return true;
+    }
+    if op == "VALIDATE" {
+        if len(cols) < 3 {
+            println("ERR\tusage: VALIDATE\\t<kind>\\t<value>");
+            return true;
+        }
+        let v: SafetyVerdict = validate_action(cols[1], cols[2]);
+        println(format_verdict(v));
+        return true;
+    }
+    if op == "CVDIFF" {
+        if len(cols) < 3 {
+            println("ERR\tusage: CVDIFF\\t<prev>\\t<curr>\\t[prev_win]\\t[curr_win]");
+            return true;
+        }
+        let t0: int = clock_micros();
+        let mut prev_win: int = 1;
+        let mut curr_win: int = 1;
+        if len(cols) >= 4 && len(cols[3]) > 0 { prev_win = parse_int(cols[3]); }
+        if len(cols) >= 5 && len(cols[4]) > 0 { curr_win = parse_int(cols[4]); }
+        let prev: LumaFrame = load_frame_from_pnm(cols[1], prev_win);
+        let curr: LumaFrame = load_frame_from_pnm(cols[2], curr_win);
+        let d: FrameDelta = compare_frames(prev, curr);
+        let elapsed_us: int = clock_micros() - t0;
+        println(format_delta(d, elapsed_us));
+        return true;
+    }
+    println("ERR\tunknown_op\t" + op);
+    return true;
+}
+
+fn run_serve() -> int {
+    // Persistent worker loop. Exits on explicit QUIT or 4 consecutive empty lines (EOF guard).
+    let mut empty_streak: int = 0;
+    while true {
+        let line: str = read_line();
+        if len(line) == 0 {
+            empty_streak = empty_streak + 1;
+            if empty_streak >= 4 {
+                return 0;
+            }
+        } else {
+            empty_streak = 0;
+            let keep_going: bool = handle_serve_line(line);
+            if !keep_going {
+                return 0;
+            }
+        }
+    }
+    return 0;
+}
+
 fn run_selftest() -> int {
     // 1. CV watch: identical frames produce zero delta and no change
     let f0: LumaFrame = make_synthetic_frame(40, 0, 0, 0, 0, 40, 100);
@@ -33,7 +145,7 @@ fn run_selftest() -> int {
     assert(!d_same.is_visual_change, "identical frames must not trigger change");
     assert(d_same.changed_tiles == 0, "identical frames must have 0 changed tiles");
 
-    // 2. CV watch: moving bright 24x18 panel triggers dirty tiles and exact bbox
+    // 2. CV watch: moving bright 24x18 panel triggers dirty tiles and enclosing bbox
     let f2: LumaFrame = make_synthetic_frame(40, 24, 18, 24, 18, 220, 100);
     let d_move: FrameDelta = compare_frames(f0, f2);
     assert(d_move.is_visual_change, "24x18 bright rect must trigger visual change");
@@ -47,7 +159,17 @@ fn run_selftest() -> int {
     let d_win: FrameDelta = compare_frames(f0, f3);
     assert(d_win.window_switched && d_win.is_visual_change && d_win.is_widespread, "window switch must trigger widespread change");
 
-    // 4. Intent router: fast-path commands + multi-step fallback to LLM
+    // 4. CV settle accumulator: resets on visual change, increments on calm frames
+    let mut c: int = 0;
+    c = settle_step(c, d_same);
+    assert(c == 1, "first calm frame must increment streak");
+    c = settle_step(c, d_move);
+    assert(c == 0, "visual change must reset calm streak");
+    c = settle_step(c, d_same);
+    c = settle_step(c, d_same);
+    assert(c == 2, "two consecutive calm frames must reach streak=2");
+
+    // 5. Intent router: fast-path commands + multi-step fallback to LLM
     let r_dl: RouteResult = route_intent("Can you open Downloads?");
     assert(r_dl.matched && r_dl.kind == "open_path" && r_dl.target == "~/Downloads", "open Downloads must match");
 
@@ -63,7 +185,7 @@ fn run_selftest() -> int {
     let r_llm: RouteResult = route_intent("open youtube and search for blood language");
     assert(!r_llm.matched && r_llm.kind == "llm", "multi-step command must go to LLM");
 
-    // 5. Safety gate (Untrusted<T> endorsement)
+    // 6. Safety gate (Untrusted<T> endorsement)
     let v_ok: SafetyVerdict = validate_action("open_app", "firefox");
     assert(v_ok.allowed && v_ok.endorsed_value == "firefox", "firefox must be endorsed");
 
@@ -85,24 +207,27 @@ fn run_selftest() -> int {
     let v_click_bad: SafetyVerdict = validate_action("click", "99999,10");
     assert(!v_click_bad.allowed, "out-of-bounds click must be denied");
 
-    println("SELFTEST\tOK\tchecks=15");
+    println("SELFTEST\tOK\tchecks=18");
     return 0;
 }
 
 fn main() -> int {
     let argv: [str] = args();
     if len(argv) < 1 {
-        println("ERR\tusage: qasida_core <cv-diff|route|validate|selftest|version>");
+        println("ERR\tusage: qasida_core <cv-diff|cv-settle|route|validate|serve|selftest|version>");
         return 2;
     }
     let cmd: str = argv[0];
 
     if cmd == "version" {
-        println("qasida_core\t0.1.0\tqasida=3.0.1");
+        println("qasida_core\t0.2.0\tqasida=3.0.1");
         return 0;
     }
     if cmd == "selftest" {
         return run_selftest();
+    }
+    if cmd == "serve" {
+        return run_serve();
     }
     if cmd == "route" {
         let text: str = join_from(argv, 1);
@@ -140,6 +265,15 @@ fn main() -> int {
         let elapsed_us: int = clock_micros() - t0;
         println(format_delta(d, elapsed_us));
         return 0;
+    }
+    if cmd == "cv-settle" {
+        if len(argv) < 4 {
+            println("ERR\tusage: qasida_core cv-settle <calm_needed> <f0> <f1> [f2 ...]");
+            return 2;
+        }
+        let calm_needed: int = parse_int(argv[1]);
+        assert(calm_needed >= 1, "calm_needed must be >= 1");
+        return run_cv_settle(calm_needed, argv, 2);
     }
 
     println("ERR\tunknown_command\t" + cmd);

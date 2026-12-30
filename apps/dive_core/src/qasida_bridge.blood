@@ -165,3 +165,12 @@ pub fn qasida_cv_diff(bin_path: str, pair: CvFramePair) -> Option<CvDelta> needs
     }
     parse_delta_line(out)
 }
+
+pub fn qasida_cv_settle(bin_path: str, calm_needed: u64, frame_paths: [str]) -> (bool, str) needs { std.sys.Process } {
+    let args: Vec<str> = ["cv-settle", "${calm_needed}"]
+    let n = frame_paths.len()
+    for i in 0..n {
+        args.push(frame_paths[i].clone())
+    }
+    run_qasida_any_exit(bin_path, args)
+}

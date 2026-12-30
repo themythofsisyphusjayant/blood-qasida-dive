@@ -16,6 +16,7 @@ pub struct DiveSession {
     pub context_summary: str
     pub held: bool
     pub precompact_count: u64
+    pub auto_approve: bool
 }
 
 pub fn new_session(cfg: dive_core.DiveConfig) -> DiveSession {
@@ -29,6 +30,7 @@ pub fn new_session(cfg: dive_core.DiveConfig) -> DiveSession {
         context_summary: "",
         held: false,
         precompact_count: 0,
+        auto_approve: false,
     }
 }
 
@@ -132,6 +134,12 @@ pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> Ste
             return StepOutput { ok: false, source: "qasida-safety", action: route.kind, message: "DENIED: ${verdict.reason}", compacted: false }
         }
 
+        let consent = check_consent(verdict.kind, verdict.value, ConsentPolicy { strict: sess.cfg.consent_strict, dry_run: sess.cfg.dry_run, auto_approve: sess.auto_approve })
+        if !consent.allowed {
+            append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "consent-block", summary: consent.reason.clone(), qasida_us: qasida_us, tool_us: 0, model_us: 0, ok: false })
+            return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason}", compacted: false }
+        }
+
         let t_tool = std.sys.Clock.now()
         let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
         let tool_us = elapsed_us_since(t_tool)
@@ -161,6 +169,12 @@ pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> Ste
     if !verdict.allowed {
         append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "safety-deny", summary: "planner:${step.kind}:${verdict.reason}", qasida_us: qasida_us, tool_us: 0, model_us: model_us, ok: false })
         return StepOutput { ok: false, source: "qasida-safety", action: step.kind, message: "DENIED planner action: ${verdict.reason}", compacted: false }
+    }
+
+    let consent = check_consent(verdict.kind, verdict.value, ConsentPolicy { strict: sess.cfg.consent_strict, dry_run: sess.cfg.dry_run, auto_approve: sess.auto_approve })
+    if !consent.allowed {
+        append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "consent-block", summary: consent.reason.clone(), qasida_us: qasida_us, tool_us: 0, model_us: model_us, ok: false })
+        return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason}", compacted: false }
     }
 
     let t_tool = std.sys.Clock.now()

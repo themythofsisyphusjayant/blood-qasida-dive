@@ -1,0 +1,44 @@
+namespace dive_agent
+
+// Consent gate inspired by BUA Dive's `consent.rs`.
+// Classifies endorsed actions into risk tiers so live runs pause before
+// destructive or arbitrary-input actions unless explicitly approved (`--yes`).
+pub struct ConsentDecision {
+    pub allowed: bool
+    pub risk: str
+    pub reason: str
+}
+
+pub fn action_risk(kind: str, value: str) -> str {
+    if kind == "type" || kind == "click" {
+        return "high"
+    }
+    if kind == "key" && (value == "alt+F4" || value == "ctrl+w") {
+        return "high"
+    }
+    "low"
+}
+
+pub struct ConsentPolicy {
+    pub strict: bool
+    pub dry_run: bool
+    pub auto_approve: bool
+}
+
+pub fn check_consent(kind: str, value: str, policy: ConsentPolicy) -> ConsentDecision {
+    let risk = action_risk(kind, value)
+    if risk == "low" {
+        return ConsentDecision { allowed: true, risk: risk, reason: "low_risk_action" }
+    }
+    if policy.dry_run {
+        return ConsentDecision { allowed: true, risk: risk, reason: "dry_run_preview" }
+    }
+    if policy.auto_approve || !policy.strict {
+        return ConsentDecision { allowed: true, risk: risk, reason: "user_approved" }
+    }
+    ConsentDecision {
+        allowed: false,
+        risk: risk,
+        reason: "requires --yes confirmation for high-risk live action (${kind})",
+    }
+}

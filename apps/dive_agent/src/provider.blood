@@ -116,9 +116,44 @@ fn call_openai_byok(cfg: dive_core.DiveConfig, goal: str, context_summary: str) 
     parse_action_text(content)
 }
 
+fn build_prompt(goal: str, context_summary: str) -> str {
+    let sys_prompt = "You are a desktop computer-use planner. Reply with ONE line: either 'ACTION: <kind> <value>' (kind in open_app, open_path, open_url, key, type, click, scroll, volume, media, workspace, screenshot) or a short plain-text answer."
+    if context_summary.is_empty() {
+        "${sys_prompt}\nGoal: ${goal}"
+    } else {
+        "${sys_prompt}\nContext: ${context_summary}\nGoal: ${goal}"
+    }
+}
+
+fn call_cli_provider(provider: str, prompt: str) -> PlanStep needs { std.sys.Process } {
+    let args: Vec<str> = match provider {
+        "opencode" => ["run", prompt.clone()]
+        "claude" => ["-p", prompt.clone()]
+        "codex" => ["exec", prompt.clone()]
+        _ => return PlanStep { ok: false, kind: "error", value: "", reply: "unknown CLI provider: ${provider}" }
+    }
+    try {
+        let cmd = std.sys.command(provider)
+        cmd.args = args
+        let out = std.sys.Process.run(cmd)?
+        let text = out.stdout.trim()
+        if text.is_empty() {
+            return PlanStep { ok: false, kind: "error", value: "", reply: "${provider} returned empty output" }
+        }
+        parse_action_text(text)
+    } catch {
+        std.sys.IoError { .. } => PlanStep { ok: false, kind: "error", value: "", reply: "${provider} CLI not found on PATH" }
+        std.sys.Nonzero { .. } => PlanStep { ok: false, kind: "error", value: "", reply: "${provider} CLI exited nonzero" }
+    }
+}
+
 pub fn plan_next(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
     if cfg.provider == "openai" || cfg.provider == "byok" {
         return call_openai_byok(cfg, goal, context_summary)
+    }
+    if cfg.provider == "opencode" || cfg.provider == "claude" || cfg.provider == "codex" {
+        let prompt = build_prompt(goal, context_summary)
+        return call_cli_provider(cfg.provider, prompt)
     }
     mock_plan(goal)
 }
