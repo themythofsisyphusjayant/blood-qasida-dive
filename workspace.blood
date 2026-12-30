@@ -1,0 +1,7 @@
+Workspace {
+    members: [
+        "apps/dive_core",
+        "apps/dive_agent",
+    ]
+    toolchain: "0.0.28"
+}

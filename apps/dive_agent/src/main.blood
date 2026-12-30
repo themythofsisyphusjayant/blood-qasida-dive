@@ -1,0 +1,200 @@
+namespace dive_agent
+
+fn println_out(s: str) needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out("${s}\n")?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("warn: stdout write failed")
+        }
+    }
+}
+
+fn join_args(args: [str], start: u64) -> str {
+    let parts: Vec<str> = []
+    let n = args.len()
+    for i in start..n {
+        parts.push(args[i].clone())
+    }
+    std.text.join(parts, " ")
+}
+
+fn cmd_doctor(cfg: dive_core.DiveConfig) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    println_out("blood-qasida-dive doctor")
+    println_out("  blood_layer : Blood 0.0.28 (dive_core + dive_agent)")
+    let qver = dive_core.qasida_version(cfg.qasida_bin)
+    println_out("  qasida_bin  : ${cfg.qasida_bin} (${qver})")
+    let (qok, qself) = dive_core.qasida_selftest(cfg.qasida_bin)
+    println_out("  qasida_test : ${if qok { qself } else { "FAIL" }}")
+
+    for tool in ["xdotool", "wmctrl", "xdg-open", "scrot", "ffmpeg", "wpctl", "pactl", "playerctl", "curl", "whisper-cli"] {
+        let present = which_ok(tool)
+        println_out("  tool:${tool} : ${if present { "ok" } else { "missing (optional)" }}")
+    }
+    let display = std.sys.Env.var("DISPLAY") ?? "(unset)"
+    println_out("  DISPLAY     : ${display}")
+    println_out("  provider    : ${cfg.provider} (model=${cfg.model})")
+    let key_set = !(std.sys.Env.var("DIVE_API_KEY") ?? "").is_empty()
+    println_out("  DIVE_API_KEY: ${if key_set { "set" } else { "unset (mock mode active)" }}")
+    println_out("  trace_path  : ${cfg.trace_path}")
+}
+
+fn cmd_agenda_demo() needs { std.sys.Stdio } {
+    let ag = new_agenda()
+    let id1 = agenda_push(mut ag, "draw a house with a red roof", "canvas=default")
+    println_out("start #${id1}:\n${agenda_format(ag)}")
+    let id2 = agenda_push(mut ag, "open calculator", "interrupt")
+    println_out("\ninterrupt with #${id2}:\n${agenda_format(ag)}")
+    let id3 = agenda_push(mut ag, "check volume", "nested interrupt")
+    println_out("\nnested interrupt with #${id3}:\n${agenda_format(ag)}")
+    let removed = agenda_drop_previous(mut ag)
+    if removed is .Some(t) {
+        println_out("\n\"don't do the previous task\" -> dropped #${t.id} (${t.goal}):\n${agenda_format(ag)}")
+    }
+    let (dropped, resumed) = agenda_complete_or_scratch(mut ag)
+    match (dropped, resumed) {
+        (.Some(d), .Some(r)) => println_out("\n\"scratch that\" -> popped #${d.id}, resumed #${r.id} (${r.goal}):\n${agenda_format(ag)}")
+        _ => ()
+    }
+}
+
+fn cmd_steer(cfg: dive_core.DiveConfig, raw: str) needs { std.sys.Stdio } {
+    let st = new_steerer(cfg.steer_stride)
+    let segments = raw.split("|")
+    let last_text = ""
+    for seg in segments {
+        let s = seg.trim()
+        last_text = s.clone()
+        let ev = steerer_push_partial(mut st, s)
+        println_out("PARTIAL \"${s}\" -> ${ev.kind} rev=${ev.revision} delta=\"${ev.delta}\"")
+    }
+    let fin = steerer_finalize(mut st, last_text)
+    println_out("FINAL   \"${last_text}\" -> ${fin.kind} rev=${fin.revision} delta=\"${fin.delta}\"")
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    let args = std.os.args()
+    let cfg = dive_core.default_config()
+
+    if args.len() == 0 {
+        println_out("blood-qasida-dive 0.1.0 — Hybrid Blood 0.0.28 + Qasida 3.0.1 Desktop Agent")
+        println_out("Usage:")
+        println_out("  dive_agent doctor")
+        println_out("  dive_agent route <utterance...>")
+        println_out("  dive_agent validate <kind> <value>")
+        println_out("  dive_agent cv-diff <prev.pgm|ppm> <curr.pgm|ppm> [prev_win] [curr_win]")
+        println_out("  dive_agent run [--live] [--provider mock|openai] <instruction...>")
+        println_out("  dive_agent steer \"open | open youtube and | open youtube and go to blood\"")
+        println_out("  dive_agent agenda-demo")
+        println_out("  dive_agent trace [limit]")
+        println_out("  dive_agent version")
+        return 0
+    }
+
+    let cmd = args[0].clone()
+    if cmd == "version" {
+        let qver = dive_core.qasida_version(cfg.qasida_bin)
+        println_out("blood-qasida-dive 0.1.0 (Blood 0.0.28 + ${qver})")
+        return 0
+    }
+    if cmd == "doctor" {
+        cmd_doctor(cfg)
+        return 0
+    }
+    if cmd == "agenda-demo" {
+        cmd_agenda_demo()
+        return 0
+    }
+    if cmd == "route" {
+        let text = join_args(args.view_of(), 1)
+        let r = dive_core.qasida_route(cfg.qasida_bin, text)
+        if r.matched {
+            println_out("MATCH kind=${r.kind} target=${r.target} confidence=${r.confidence} reason=${r.reason}")
+        } else {
+            println_out("LLM target=${r.target}")
+        }
+        return 0
+    }
+    if cmd == "validate" {
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln("usage: dive_agent validate <kind> <value>")
+            return 2
+        }
+        let kind = args[1].clone()
+        let val = join_args(args.view_of(), 2)
+        let v = dive_core.qasida_validate(cfg.qasida_bin, kind, val)
+        if v.allowed {
+            println_out("ALLOW kind=${v.kind} value=${v.value} reason=${v.reason}")
+            return 0
+        }
+        println_out("DENY kind=${v.kind} reason=${v.reason}")
+        return 1
+    }
+    if cmd == "cv-diff" {
+        if args.len() < 3 {
+            std.sys.Stdio.eprintln("usage: dive_agent cv-diff <prev.pgm|ppm> <curr.pgm|ppm> [prev_win] [curr_win]")
+            return 2
+        }
+        let pw = if args.len() >= 4 { args[3].clone() } else { "1" }
+        let cw = if args.len() >= 5 { args[4].clone() } else { "1" }
+        let pair = dive_core.CvFramePair {
+            prev_path: args[1].clone(),
+            curr_path: args[2].clone(),
+            prev_win: pw,
+            curr_win: cw,
+        }
+        let d_opt = dive_core.qasida_cv_diff(cfg.qasida_bin, pair)
+        let .Some(d) = d_opt else {
+            std.sys.Stdio.eprintln("cv-diff failed (check qasida_core binary and PNM file paths)")
+            return 1
+        }
+        println_out("DELTA changed=${d.changed} widespread=${d.widespread} win_switch=${d.window_switched} tiles=${d.changed_tiles}/48 g_mad_milli=${d.global_mad_milli} e_mad_milli=${d.edge_mad_milli} max_tile_milli=${d.max_tile_mad_milli} mask=${d.dirty_mask} bbox=${d.bbox} qasida_us=${d.elapsed_us}")
+        return 0
+    }
+    if cmd == "steer" {
+        let raw = join_args(args.view_of(), 1)
+        cmd_steer(cfg, raw)
+        return 0
+    }
+    if cmd == "trace" {
+        let lim: u64 = if args.len() >= 2 {
+            std.num.parse_u64(args[1]) catch {
+                std.Malformed { .. } => 20
+                std.Overflow { .. } => 20
+            }
+        } else {
+            20
+        }
+        println_out(read_recent_trace(cfg.trace_path, lim))
+        return 0
+    }
+    if cmd == "run" {
+        let idx: u64 = 1
+        while idx < args.len() {
+            if args[idx] == "--live" {
+                cfg.dry_run = false
+                idx += 1
+            } else if args[idx] == "--provider" && idx + 1 < args.len() {
+                cfg.provider = args[idx + 1].clone()
+                idx += 2
+            } else {
+                break
+            }
+        }
+        let goal = join_args(args.view_of(), idx)
+        if goal.is_empty() {
+            std.sys.Stdio.eprintln("usage: dive_agent run [--live] [--provider mock|openai] <instruction...>")
+            return 2
+        }
+        let sess = new_session(cfg)
+        let out = execute_utterance(mut sess, goal, 1)
+        println_out("[${out.source}] ${out.action} -> ${out.message}")
+        if out.compacted {
+            println_out("[pre-compaction] triggered context summary rollover")
+        }
+        return if out.ok { 0 } else { 1 }
+    }
+
+    std.sys.Stdio.eprintln("unknown command: ${cmd}")
+    2
+}

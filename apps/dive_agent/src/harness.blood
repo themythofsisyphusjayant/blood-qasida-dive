@@ -1,0 +1,172 @@
+namespace dive_agent
+
+// Main Dive execution harness combining:
+//   - Qasida 3.0.1 fast-path intent router (0 model turns)
+//   - Qasida 3.0.1 Untrusted<T> endorsement gate (blocks unvalidated actions)
+//   - Interruptible LIFO TaskAgenda
+//   - Pre-compaction rollover trigger at turn 7 of 10 (BUA Dive design)
+//   - Linux X11/Xfce safe-argv dispatcher
+//   - Structured JSONL timeline trace
+pub struct DiveSession {
+    pub cfg: dive_core.DiveConfig
+    pub steerer: WordSteerer
+    pub agenda: TaskAgenda
+    pub turn_in_window: u64
+    pub total_turns: u64
+    pub context_summary: str
+    pub held: bool
+    pub precompact_count: u64
+}
+
+pub fn new_session(cfg: dive_core.DiveConfig) -> DiveSession {
+    let stride = cfg.steer_stride
+    DiveSession {
+        cfg: cfg.clone(),
+        steerer: new_steerer(stride),
+        agenda: new_agenda(),
+        turn_in_window: 0,
+        total_turns: 0,
+        context_summary: "",
+        held: false,
+        precompact_count: 0,
+    }
+}
+
+pub struct StepOutput {
+    pub ok: bool
+    pub source: str
+    pub action: str
+    pub message: str
+    pub compacted: bool
+}
+
+fn maybe_precompact(mut sess: DiveSession, summary_line: str) -> bool {
+    sess.turn_in_window += 1
+    sess.total_turns += 1
+    let appended = if sess.context_summary.is_empty() {
+        summary_line
+    } else {
+        "${sess.context_summary}; ${summary_line}"
+    }
+    sess.context_summary = appended
+
+    if sess.turn_in_window == sess.cfg.compact_at_turn {
+        sess.precompact_count += 1
+        return true
+    }
+    if sess.turn_in_window >= sess.cfg.compact_window {
+        // Roll over to a compact context window so turn #50 stays as fast as turn #1
+        sess.turn_in_window = 0
+        sess.context_summary = "rolled#${sess.precompact_count}: ${summary_line}"
+        return true
+    }
+    false
+}
+
+fn elapsed_us_since(t0_ns: u64) -> u64 needs { std.sys.Clock } {
+    let now_ns = std.sys.Clock.now()
+    if now_ns >= t0_ns { (now_ns - t0_ns) / 1000 } else { 0 }
+}
+
+pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> StepOutput needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let t_route = std.sys.Clock.now()
+    let route = dive_core.qasida_route(sess.cfg.qasida_bin, utterance)
+    let route_us = elapsed_us_since(t_route)
+    let ts_ms = std.sys.Clock.now() / 1000000
+
+    // Fast-path matched by Qasida intent router (zero LLM turns)
+    if route.matched {
+        if route.kind == "prepare" {
+            append_trace(sess.cfg.trace_path, dive_core.TraceEvent {
+                ts_ms: ts_ms,
+                revision: rev,
+                stage: "prepare",
+                summary: route.target,
+                qasida_us: route_us,
+                tool_us: 0,
+                model_us: 0,
+                ok: true,
+            })
+            return StepOutput { ok: true, source: "qasida-route", action: "prepare", message: "holding incomplete lead-in; session ready", compacted: false }
+        }
+
+        if route.kind == "control" {
+            if route.target == "stop" {
+                agenda_clear(mut sess.agenda)
+                sess.held = false
+                append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "control", summary: "stop", qasida_us: route_us, tool_us: 0, model_us: 0, ok: true })
+                return StepOutput { ok: true, source: "qasida-route", action: "stop", message: "stopped active run and cleared agenda", compacted: false }
+            }
+            if route.target == "hold" {
+                sess.held = true
+                return StepOutput { ok: true, source: "qasida-route", action: "hold", message: "holding pending actions", compacted: false }
+            }
+            if route.target == "resume" {
+                sess.held = false
+                let active = agenda_active(sess.agenda)
+                let msg = if active is .Some(t) { "resumed #${t.id}: ${t.goal}" } else { "resumed (agenda empty)" }
+                return StepOutput { ok: true, source: "qasida-route", action: "resume", message: msg, compacted: false }
+            }
+            if route.target == "scratch_that" {
+                let (dropped, resumed) = agenda_complete_or_scratch(mut sess.agenda)
+                let msg = match (dropped, resumed) {
+                    (.Some(d), .Some(r)) => "scratched #${d.id} (${d.goal}); resumed #${r.id} (${r.goal})"
+                    (.Some(d), .None) => "scratched #${d.id} (${d.goal}); agenda empty"
+                    _ => "nothing to scratch"
+                }
+                return StepOutput { ok: true, source: "qasida-route", action: "scratch_that", message: msg, compacted: false }
+            }
+            if route.target == "drop_previous" {
+                let removed = agenda_drop_previous(mut sess.agenda)
+                let msg = if removed is .Some(t) { "dropped paused #${t.id} (${t.goal})" } else { "no previous paused task" }
+                return StepOutput { ok: true, source: "qasida-route", action: "drop_previous", message: msg, compacted: false }
+            }
+        }
+
+        // Mandatory Qasida Untrusted<T> endorsement check before dispatch
+        let t_val = std.sys.Clock.now()
+        let verdict = dive_core.qasida_validate(sess.cfg.qasida_bin, route.kind, route.target)
+        let qasida_us = route_us + elapsed_us_since(t_val)
+        if !verdict.allowed {
+            append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "safety-deny", summary: "${route.kind}:${verdict.reason}", qasida_us: qasida_us, tool_us: 0, model_us: 0, ok: false })
+            return StepOutput { ok: false, source: "qasida-safety", action: route.kind, message: "DENIED: ${verdict.reason}", compacted: false }
+        }
+
+        let t_tool = std.sys.Clock.now()
+        let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
+        let tool_us = elapsed_us_since(t_tool)
+        let compacted = maybe_precompact(mut sess, "${verdict.kind}=${verdict.value}")
+        append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "local-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: 0, ok: res.ok })
+        return StepOutput { ok: res.ok, source: "qasida-route", action: "${verdict.kind}:${verdict.value}", message: res.message, compacted: compacted }
+    }
+
+    // Multi-step or reasoning prompt -> push onto agenda & ask planner
+    let task_id = agenda_push(mut sess.agenda, route.target, "")
+    let t_model = std.sys.Clock.now()
+    let step = plan_next(sess.cfg, route.target, sess.context_summary)
+    let model_us = elapsed_us_since(t_model)
+    if !step.ok {
+        return StepOutput { ok: false, source: "planner:${sess.cfg.provider}", action: "error", message: step.reply, compacted: false }
+    }
+    if step.kind == "reply" {
+        let compacted = maybe_precompact(mut sess, "reply:${step.reply}")
+        append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "planner-reply", summary: step.reply.clone(), qasida_us: route_us, tool_us: 0, model_us: model_us, ok: true })
+        return StepOutput { ok: true, source: "planner:${sess.cfg.provider}", action: "reply", message: "[task #${task_id}] ${step.reply}", compacted: compacted }
+    }
+
+    // Mandatory Qasida Untrusted<T> endorsement gate for ALL planner outputs!
+    let t_val = std.sys.Clock.now()
+    let verdict = dive_core.qasida_validate(sess.cfg.qasida_bin, step.kind, step.value)
+    let qasida_us = route_us + elapsed_us_since(t_val)
+    if !verdict.allowed {
+        append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "safety-deny", summary: "planner:${step.kind}:${verdict.reason}", qasida_us: qasida_us, tool_us: 0, model_us: model_us, ok: false })
+        return StepOutput { ok: false, source: "qasida-safety", action: step.kind, message: "DENIED planner action: ${verdict.reason}", compacted: false }
+    }
+
+    let t_tool = std.sys.Clock.now()
+    let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
+    let tool_us = elapsed_us_since(t_tool)
+    let compacted = maybe_precompact(mut sess, "plan:${verdict.kind}=${verdict.value}")
+    append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "planner-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: model_us, ok: res.ok })
+    StepOutput { ok: res.ok, source: "planner:${sess.cfg.provider}", action: "${verdict.kind}:${verdict.value}", message: "[task #${task_id}] ${res.message}", compacted: compacted }
+}

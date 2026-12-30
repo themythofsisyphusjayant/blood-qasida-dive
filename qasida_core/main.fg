@@ -1,0 +1,147 @@
+// Qasida 3.0.1 — Native Vision, Intent & Safety Core for blood-qasida-dive
+//
+// Subcommands:
+//   qasida_core cv-diff <prev.pgm|ppm> <curr.pgm|ppm> [prev_win_id] [curr_win_id]
+//   qasida_core route <utterance...>
+//   qasida_core validate <action_kind> <value>
+//   qasida_core selftest
+//   qasida_core version
+
+import "cv_watch.fg";
+import "intent_router.fg";
+import "safety_gate.fg";
+
+fn join_from(argv: [str], start: int) -> str {
+    let mut out: str = "";
+    let mut i: int = start;
+    let n: int = len(argv);
+    while i < n {
+        if i > start {
+            out = out + " ";
+        }
+        out = out + argv[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+fn run_selftest() -> int {
+    // 1. CV watch: identical frames produce zero delta and no change
+    let f0: LumaFrame = make_synthetic_frame(40, 0, 0, 0, 0, 40, 100);
+    let f1: LumaFrame = make_synthetic_frame(40, 0, 0, 0, 0, 40, 100);
+    let d_same: FrameDelta = compare_frames(f0, f1);
+    assert(!d_same.is_visual_change, "identical frames must not trigger change");
+    assert(d_same.changed_tiles == 0, "identical frames must have 0 changed tiles");
+
+    // 2. CV watch: moving bright 24x18 panel triggers dirty tiles and exact bbox
+    let f2: LumaFrame = make_synthetic_frame(40, 24, 18, 24, 18, 220, 100);
+    let d_move: FrameDelta = compare_frames(f0, f2);
+    assert(d_move.is_visual_change, "24x18 bright rect must trigger visual change");
+    assert(d_move.changed_tiles >= 4, "24x18 rect must dirty at least 4 tiles");
+    assert(d_move.box_left <= 24 && d_move.box_top <= 18, "dirty bbox origin must cover rect start");
+    assert(d_move.box_left + d_move.box_width >= 48 && d_move.box_top + d_move.box_height >= 36, "dirty bbox must cover rect end");
+    assert(!d_move.is_widespread, "local rect must not be widespread");
+
+    // 3. CV watch: window switch always flags change + widespread
+    let f3: LumaFrame = make_synthetic_frame(40, 0, 0, 0, 0, 40, 200);
+    let d_win: FrameDelta = compare_frames(f0, f3);
+    assert(d_win.window_switched && d_win.is_visual_change && d_win.is_widespread, "window switch must trigger widespread change");
+
+    // 4. Intent router: fast-path commands + multi-step fallback to LLM
+    let r_dl: RouteResult = route_intent("Can you open Downloads?");
+    assert(r_dl.matched && r_dl.kind == "open_path" && r_dl.target == "~/Downloads", "open Downloads must match");
+
+    let r_stop: RouteResult = route_intent("Stop!");
+    assert(r_stop.matched && r_stop.kind == "control" && r_stop.target == "stop", "stop must match");
+
+    let r_scratch: RouteResult = route_intent("scratch that");
+    assert(r_scratch.matched && r_scratch.kind == "control" && r_scratch.target == "scratch_that", "scratch that must match");
+
+    let r_hold: RouteResult = route_intent("open");
+    assert(r_hold.matched && r_hold.kind == "prepare", "incomplete lead-in must emit prepare");
+
+    let r_llm: RouteResult = route_intent("open youtube and search for blood language");
+    assert(!r_llm.matched && r_llm.kind == "llm", "multi-step command must go to LLM");
+
+    // 5. Safety gate (Untrusted<T> endorsement)
+    let v_ok: SafetyVerdict = validate_action("open_app", "firefox");
+    assert(v_ok.allowed && v_ok.endorsed_value == "firefox", "firefox must be endorsed");
+
+    let v_bad_app: SafetyVerdict = validate_action("open_app", "firefox; rm -rf /");
+    assert(!v_bad_app.allowed, "injected app command must be denied");
+
+    let v_bad_path: SafetyVerdict = validate_action("open_path", "~/.ssh/id_rsa");
+    assert(!v_bad_path.allowed, "sensitive ssh path must be denied");
+
+    let v_trav: SafetyVerdict = validate_action("open_path", "~/Downloads/../../etc/passwd");
+    assert(!v_trav.allowed, "path traversal must be denied");
+
+    let v_shell: SafetyVerdict = validate_action("shell", "ls -la");
+    assert(!v_shell.allowed, "raw shell execution must be denied");
+
+    let v_click: SafetyVerdict = validate_action("click", "640,360");
+    assert(v_click.allowed, "in-bounds click must be endorsed");
+
+    let v_click_bad: SafetyVerdict = validate_action("click", "99999,10");
+    assert(!v_click_bad.allowed, "out-of-bounds click must be denied");
+
+    println("SELFTEST\tOK\tchecks=15");
+    return 0;
+}
+
+fn main() -> int {
+    let argv: [str] = args();
+    if len(argv) < 1 {
+        println("ERR\tusage: qasida_core <cv-diff|route|validate|selftest|version>");
+        return 2;
+    }
+    let cmd: str = argv[0];
+
+    if cmd == "version" {
+        println("qasida_core\t0.1.0\tqasida=3.0.1");
+        return 0;
+    }
+    if cmd == "selftest" {
+        return run_selftest();
+    }
+    if cmd == "route" {
+        let text: str = join_from(argv, 1);
+        let r: RouteResult = route_intent(text);
+        println(format_route(r));
+        return 0;
+    }
+    if cmd == "validate" {
+        if len(argv) < 3 {
+            println("ERR\tusage: qasida_core validate <kind> <value>");
+            return 2;
+        }
+        let kind: str = argv[1];
+        let val: str = join_from(argv, 2);
+        let v: SafetyVerdict = validate_action(kind, val);
+        println(format_verdict(v));
+        if v.allowed {
+            return 0;
+        }
+        return 1;
+    }
+    if cmd == "cv-diff" {
+        if len(argv) < 3 {
+            println("ERR\tusage: qasida_core cv-diff <prev.pgm|ppm> <curr.pgm|ppm> [prev_win] [curr_win]");
+            return 2;
+        }
+        let t0: int = clock_micros();
+        let mut prev_win: int = 1;
+        let mut curr_win: int = 1;
+        if len(argv) >= 4 { prev_win = parse_int(argv[3]); }
+        if len(argv) >= 5 { curr_win = parse_int(argv[4]); }
+        let prev: LumaFrame = load_frame_from_pnm(argv[1], prev_win);
+        let curr: LumaFrame = load_frame_from_pnm(argv[2], curr_win);
+        let d: FrameDelta = compare_frames(prev, curr);
+        let elapsed_us: int = clock_micros() - t0;
+        println(format_delta(d, elapsed_us));
+        return 0;
+    }
+
+    println("ERR\tunknown_command\t" + cmd);
+    return 2;
+}

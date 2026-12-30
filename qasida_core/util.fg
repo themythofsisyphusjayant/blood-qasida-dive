@@ -1,0 +1,84 @@
+// Qasida 3.0.1 — Zero-dependency string & integer helpers shared across qasida_core
+
+fn fmt_int(n: int) -> str {
+    if n == 0 {
+        return "0";
+    }
+    let digits: str = "0123456789";
+    let mut neg: bool = false;
+    let mut v: int = n;
+    if v < 0 {
+        neg = true;
+        v = 0 - v;
+    }
+    let mut out: str = "";
+    while v > 0 {
+        let d: int = v % 10;
+        out = substr(digits, d, 1) + out;
+        v = v / 10;
+    }
+    if neg {
+        return "-" + out;
+    }
+    return out;
+}
+
+fn lower_char(c: str) -> str {
+    if c == "A" { return "a"; }
+    if c == "B" { return "b"; }
+    if c == "C" { return "c"; }
+    if c == "D" { return "d"; }
+    if c == "E" { return "e"; }
+    if c == "F" { return "f"; }
+    if c == "G" { return "g"; }
+    if c == "H" { return "h"; }
+    if c == "I" { return "i"; }
+    if c == "J" { return "j"; }
+    if c == "K" { return "k"; }
+    if c == "L" { return "l"; }
+    if c == "M" { return "m"; }
+    if c == "N" { return "n"; }
+    if c == "O" { return "o"; }
+    if c == "P" { return "p"; }
+    if c == "Q" { return "q"; }
+    if c == "R" { return "r"; }
+    if c == "S" { return "s"; }
+    if c == "T" { return "t"; }
+    if c == "U" { return "u"; }
+    if c == "V" { return "v"; }
+    if c == "W" { return "w"; }
+    if c == "X" { return "x"; }
+    if c == "Y" { return "y"; }
+    if c == "Z" { return "z"; }
+    return c;
+}
+
+fn ascii_lower(s: str) -> str {
+    let n: int = len(s);
+    let mut out: str = "";
+    let mut i: int = 0;
+    while i < n {
+        out = out + lower_char(substr(s, i, 1));
+        i = i + 1;
+    }
+    return out;
+}
+
+fn has_substring(haystack: str, needle: str) -> bool {
+    let hn: int = len(haystack);
+    let nn: int = len(needle);
+    if nn == 0 {
+        return true;
+    }
+    if nn > hn {
+        return false;
+    }
+    let mut i: int = 0;
+    while i <= hn - nn {
+        if substr(haystack, i, nn) == needle {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}

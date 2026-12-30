@@ -1,0 +1,289 @@
+// Qasida 3.0.1 — Untrusted<T> Endorsement & Action Safety Gate
+//
+// Every action originating from an LLM response, voice transcript, or screen
+// observation is wrapped in `Untrusted<str>` and must pass an explicit
+// deterministic validator via `endorse(...)` before the Blood orchestrator is
+// permitted to dispatch it to X11 / Desktop APIs.
+
+import "util.fg";
+
+// Matches Qasida stdlib `untrusted.fg` (S2 taint/endorsement gate) verbatim so
+// both `qasida-hosted` and `QASIDA_COMPILER=python` compile standalone without
+// requiring a relative `./stdlib` symlink.
+struct Untrusted<T> {
+    value: T;
+    origin: str;
+}
+
+fn untrusted<T>(v: T, origin: str) -> Untrusted<T> {
+    return Untrusted { value: v, origin: origin };
+}
+
+fn endorse<T>(u: Untrusted<T>, validator: fn(T) -> bool) -> T {
+    assert(validator(u.value), "endorsement validator rejected value");
+    return u.value;
+}
+
+struct SafetyVerdict {
+    allowed: bool;
+    action_kind: str;
+    endorsed_value: str;
+    reason: str;
+}
+
+fn has_shell_metachar(s: str) -> bool {
+    return has_substring(s, ";")
+        || has_substring(s, "|")
+        || has_substring(s, "&")
+        || has_substring(s, "`")
+        || has_substring(s, "$(")
+        || has_substring(s, ">")
+        || has_substring(s, "<")
+        || has_substring(s, "\n")
+        || has_substring(s, "\r")
+        || has_substring(s, "\t");
+}
+
+fn is_valid_app(v: str) -> bool {
+    return v == "xfce4-terminal"
+        || v == "firefox"
+        || v == "chromium"
+        || v == "thunar"
+        || v == "galculator"
+        || v == "xfce4-settings-manager"
+        || v == "mousepad"
+        || v == "xfce4-taskmanager"
+        || v == "blood-settings"
+        || v == "libreoffice"
+        || v == "vlc";
+}
+
+fn is_valid_path(v: str) -> bool {
+    if len(v) == 0 || len(v) > 256 {
+        return false;
+    }
+    if has_shell_metachar(v) {
+        return false;
+    }
+    if has_substring(v, "..") {
+        return false;
+    }
+    let lower: str = ascii_lower(v);
+    if has_substring(lower, "/etc/shadow")
+        || has_substring(lower, "/etc/passwd")
+        || has_substring(lower, ".ssh")
+        || has_substring(lower, ".gnupg")
+        || has_substring(lower, ".aws")
+        || has_substring(lower, "id_rsa") {
+        return false;
+    }
+    return starts_with(v, "~") || starts_with(v, "/home/") || starts_with(v, "/tmp/");
+}
+
+fn is_valid_url(v: str) -> bool {
+    if len(v) == 0 || len(v) > 512 {
+        return false;
+    }
+    if has_shell_metachar(v) || has_substring(v, " ") {
+        return false;
+    }
+    return starts_with(v, "https://") || starts_with(v, "http://");
+}
+
+fn is_valid_key(v: str) -> bool {
+    if len(v) == 0 || len(v) > 32 {
+        return false;
+    }
+    if has_shell_metachar(v) || has_substring(v, " ") {
+        return false;
+    }
+    return v == "Escape"
+        || v == "Return"
+        || v == "Tab"
+        || v == "BackSpace"
+        || v == "space"
+        || v == "alt+F4"
+        || v == "alt+Tab"
+        || v == "ctrl+c"
+        || v == "ctrl+v"
+        || v == "ctrl+x"
+        || v == "ctrl+z"
+        || v == "ctrl+y"
+        || v == "ctrl+s"
+        || v == "ctrl+w"
+        || v == "ctrl+t"
+        || v == "ctrl+l"
+        || v == "ctrl+a"
+        || v == "Page_Up"
+        || v == "Page_Down"
+        || v == "Up"
+        || v == "Down"
+        || v == "Left"
+        || v == "Right";
+}
+
+fn is_valid_volume(v: str) -> bool {
+    return v == "up" || v == "down" || v == "toggle" || v == "mute" || v == "unmute";
+}
+
+fn is_valid_media(v: str) -> bool {
+    return v == "play-pause" || v == "play" || v == "pause" || v == "next" || v == "previous";
+}
+
+fn is_valid_scroll(v: str) -> bool {
+    return v == "up" || v == "down" || v == "left" || v == "right";
+}
+
+fn is_valid_workspace(v: str) -> bool {
+    return len(v) == 1 && v >= "1" && v <= "9";
+}
+
+fn is_valid_control(v: str) -> bool {
+    return v == "stop"
+        || v == "hold"
+        || v == "resume"
+        || v == "scratch_that"
+        || v == "drop_previous"
+        || v == "hide_output"
+        || v == "quiet"
+        || v == "session";
+}
+
+fn is_valid_type_text(v: str) -> bool {
+    if len(v) == 0 || len(v) > 512 {
+        return false;
+    }
+    // Reject control newlines/tabs inside raw typed text payloads
+    if has_substring(v, "\n") || has_substring(v, "\r") || has_substring(v, "\t") {
+        return false;
+    }
+    return true;
+}
+
+fn is_valid_click_coords(v: str) -> bool {
+    let parts: [str] = split(v, ",");
+    if len(parts) != 2 {
+        return false;
+    }
+    if len(parts[0]) == 0 || len(parts[1]) == 0 {
+        return false;
+    }
+    let mut i: int = 0;
+    while i < len(parts[0]) {
+        let ch: str = substr(parts[0], i, 1);
+        if ch < "0" || ch > "9" { return false; }
+        i = i + 1;
+    }
+    let mut j: int = 0;
+    while j < len(parts[1]) {
+        let ch: str = substr(parts[1], j, 1);
+        if ch < "0" || ch > "9" { return false; }
+        j = j + 1;
+    }
+    let x: int = parse_int(parts[0]);
+    let y: int = parse_int(parts[1]);
+    return x >= 0 && x <= 7680 && y >= 0 && y <= 4320;
+}
+
+fn is_valid_screenshot(v: str) -> bool {
+    return v == "screen" || v == "window" || v == "region";
+}
+
+fn validate_action(kind: str, raw_value: str) -> SafetyVerdict {
+    // Wrap external/model value in Untrusted<str> before any endorsement
+    let tainted: Untrusted<str> = untrusted(raw_value, "agent_input");
+
+    if kind == "open_app" {
+        if is_valid_app(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_app);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "allowlisted_app" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "app_not_allowlisted" };
+    }
+    if kind == "open_path" {
+        if is_valid_path(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_path);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "safe_user_path" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "unsafe_or_disallowed_path" };
+    }
+    if kind == "open_url" {
+        if is_valid_url(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_url);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "safe_http_url" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "unsafe_url" };
+    }
+    if kind == "key" {
+        if is_valid_key(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_key);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "allowlisted_key" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "key_not_allowlisted" };
+    }
+    if kind == "volume" {
+        if is_valid_volume(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_volume);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_volume_op" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_volume_op" };
+    }
+    if kind == "media" {
+        if is_valid_media(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_media);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_media_op" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_media_op" };
+    }
+    if kind == "scroll" {
+        if is_valid_scroll(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_scroll);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_scroll_dir" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_scroll_dir" };
+    }
+    if kind == "workspace" {
+        if is_valid_workspace(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_workspace);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_workspace" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_workspace" };
+    }
+    if kind == "control" || kind == "prepare" {
+        if is_valid_control(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_control);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_control" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_control" };
+    }
+    if kind == "type" {
+        if is_valid_type_text(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_type_text);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "safe_text_length" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_text_payload" };
+    }
+    if kind == "click" {
+        if is_valid_click_coords(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_click_coords);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "in_bounds_coords" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_coords" };
+    }
+    if kind == "screenshot" {
+        if is_valid_screenshot(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_screenshot);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_capture_mode" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_capture_mode" };
+    }
+    // Raw shell execution is always denied by default in the Qasida safety gate
+    return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "denied_action_kind" };
+}
+
+fn format_verdict(v: SafetyVerdict) -> str {
+    if v.allowed {
+        return "ALLOW\t" + v.action_kind + "\t" + v.endorsed_value + "\t" + v.reason;
+    }
+    return "DENY\t" + v.action_kind + "\t" + v.reason;
+}

@@ -1,0 +1,164 @@
+namespace dive_agent
+
+// Linux X11/Xfce desktop execution backend (safe argv only — never `sh -c`).
+// Supports both live desktop dispatch and deterministic dry-run mode.
+pub struct DispatchResult {
+    pub ok: bool
+    pub message: str
+}
+
+fn run_argv(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(program)
+        cmd.args = args.clone()
+        let out = std.sys.Process.run(cmd)?
+        (true, out.stdout.trim())
+    } catch {
+        std.sys.IoError { .. } => (false, "io_error: ${program}")
+        std.sys.Nonzero { .. } => (false, "nonzero_exit: ${program}")
+    }
+}
+
+pub fn expand_tilde(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    if path == "~" {
+        return home
+    }
+    if path.starts_with("~/") {
+        let tail = path[2..path.len()].clone()
+        return std.path.join(home, tail)
+    }
+    path.clone()
+}
+
+pub fn which_ok(name: str) -> bool needs { std.sys.Process } {
+    let (ok, out) = run_argv("which", [name.clone()])
+    ok && !out.is_empty()
+}
+
+pub fn dispatch_endorsed(kind: str, value: str, dry_run: bool) -> DispatchResult needs { std.sys.Env, std.sys.Process } {
+    if dry_run {
+        return DispatchResult {
+            ok: true,
+            message: "[dry-run] would execute ${kind}: ${value}",
+        }
+    }
+
+    if kind == "control" || kind == "prepare" {
+        return DispatchResult {
+            ok: true,
+            message: "control ${value}",
+        }
+    }
+
+    if kind == "open_path" {
+        let abs = expand_tilde(value)
+        let (ok, err) = run_argv("xdg-open", [abs.clone()])
+        if ok {
+            return DispatchResult { ok: true, message: "opened path ${abs}" }
+        }
+        return DispatchResult { ok: false, message: "xdg-open failed: ${err}" }
+    }
+
+    if kind == "open_url" {
+        let (ok, err) = run_argv("xdg-open", [value.clone()])
+        if ok {
+            return DispatchResult { ok: true, message: "opened url ${value}" }
+        }
+        return DispatchResult { ok: false, message: "xdg-open url failed: ${err}" }
+    }
+
+    if kind == "open_app" {
+        let (ok, err) = run_argv("setsid", ["-f", value.clone()])
+        if ok {
+            return DispatchResult { ok: true, message: "launched ${value}" }
+        }
+        return DispatchResult { ok: false, message: "launch failed: ${err}" }
+    }
+
+    if kind == "key" {
+        let (ok, err) = run_argv("xdotool", ["key", "--clearmodifiers", value.clone()])
+        if ok {
+            return DispatchResult { ok: true, message: "pressed key ${value}" }
+        }
+        return DispatchResult { ok: false, message: "xdotool key failed: ${err}" }
+    }
+
+    if kind == "type" {
+        let (ok, err) = run_argv("xdotool", ["type", "--delay", "12", "--", value.clone()])
+        if ok {
+            return DispatchResult { ok: true, message: "typed ${value.len()} bytes" }
+        }
+        return DispatchResult { ok: false, message: "xdotool type failed: ${err}" }
+    }
+
+    if kind == "click" {
+        let parts = value.split(",")
+        if parts.len() != 2 {
+            return DispatchResult { ok: false, message: "bad click coords: ${value}" }
+        }
+        let (ok1, err1) = run_argv("xdotool", ["mousemove", parts[0].clone(), parts[1].clone()])
+        if !ok1 {
+            return DispatchResult { ok: false, message: "xdotool mousemove failed: ${err1}" }
+        }
+        let (ok2, err2) = run_argv("xdotool", ["click", "1"])
+        if ok2 {
+            return DispatchResult { ok: true, message: "clicked (${parts[0]}, ${parts[1]})" }
+        }
+        return DispatchResult { ok: false, message: "xdotool click failed: ${err2}" }
+    }
+
+    if kind == "scroll" {
+        let btn = if value == "up" { "4" } else if value == "down" { "5" } else if value == "left" { "6" } else { "7" }
+        let (ok, err) = run_argv("xdotool", ["click", "--repeat", "5", btn])
+        if ok {
+            return DispatchResult { ok: true, message: "scrolled ${value}" }
+        }
+        return DispatchResult { ok: false, message: "xdotool scroll failed: ${err}" }
+    }
+
+    if kind == "volume" {
+        if which_ok("wpctl") {
+            let delta = if value == "up" { "5%+" } else if value == "down" { "5%-" } else { "toggle" }
+            let args: Vec<str> = if value == "toggle" || value == "mute" || value == "unmute" {
+                ["set-mute", "@DEFAULT_AUDIO_SINK@", if value == "mute" { "1" } else if value == "unmute" { "0" } else { "toggle" }]
+            } else {
+                ["set-volume", "@DEFAULT_AUDIO_SINK@", delta]
+            }
+            let (ok, err) = run_argv("wpctl", args)
+            return DispatchResult { ok: ok, message: if ok { "volume ${value}" } else { err } }
+        }
+        let args: Vec<str> = if value == "up" {
+            ["set-sink-volume", "@DEFAULT_SINK@", "+5%"]
+        } else if value == "down" {
+            ["set-sink-volume", "@DEFAULT_SINK@", "-5%"]
+        } else {
+            ["set-sink-mute", "@DEFAULT_SINK@", "toggle"]
+        }
+        let (ok, err) = run_argv("pactl", args)
+        return DispatchResult { ok: ok, message: if ok { "volume ${value}" } else { err } }
+    }
+
+    if kind == "media" {
+        let (ok, err) = run_argv("playerctl", [value.clone()])
+        return DispatchResult { ok: ok, message: if ok { "media ${value}" } else { err } }
+    }
+
+    if kind == "workspace" {
+        let n = std.num.parse_u64(value) catch {
+            std.Malformed { .. } => return DispatchResult { ok: false, message: "invalid workspace ${value}" }
+            std.Overflow { .. } => return DispatchResult { ok: false, message: "invalid workspace ${value}" }
+        }
+        let idx = if n > 0 { n - 1 } else { 0 }
+        let (ok, err) = run_argv("wmctrl", ["-s", "${idx}"])
+        return DispatchResult { ok: ok, message: if ok { "workspace ${value}" } else { err } }
+    }
+
+    if kind == "screenshot" {
+        let out_path = std.path.join("/tmp", "dive_capture.png")
+        let (ok, err) = run_argv("scrot", ["-o", out_path.clone()])
+        return DispatchResult { ok: ok, message: if ok { "captured ${out_path}" } else { err } }
+    }
+
+    DispatchResult { ok: false, message: "unsupported action kind: ${kind}" }
+}

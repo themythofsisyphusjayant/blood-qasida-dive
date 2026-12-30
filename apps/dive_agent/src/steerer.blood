@@ -1,0 +1,113 @@
+namespace dive_agent
+
+// Incremental ~3-word mid-flight steerer inspired by BUA Dive's `steerer.rs`.
+// Shared by streaming voice (e.g. Whisper partials) and live text input.
+//
+// Example:
+//   "open"                     -> prepare (incomplete lead-in, 0 LLM turns)
+//   "open youtube and"         -> partial (3 words, rev=1, delta="open youtube and")
+//   "open youtube and go to"   -> partial (5 words, wait for stride)
+//   "open youtube and go to ai"-> partial (6 words, rev=2, delta="go to ai")
+//   finalize(...)              -> finalize (complete utterance, monotonic rev)
+@derive(Copy)
+pub struct WordSteerer {
+    pub stride: u64
+    pub last_emitted_count: u64
+    pub revision: u64
+    pub has_started: bool
+    pub prepared_emitted: bool
+}
+
+pub fn new_steerer(stride: u64) -> WordSteerer {
+    let s = if stride == 0 { 3 } else { stride }
+    WordSteerer {
+        stride: s,
+        last_emitted_count: 0,
+        revision: 0,
+        has_started: false,
+        prepared_emitted: false,
+    }
+}
+
+fn is_stop_phrase(clean: str) -> bool {
+    clean == "stop" || clean == "cancel" || clean == "abort" || clean == "halt" || clean == "escape"
+}
+
+fn is_hold_phrase(clean: str) -> bool {
+    clean == "wait" || clean == "hold" || clean == "hold on" || clean == "pause" || clean == "actually"
+}
+
+fn is_leadin_phrase(clean: str) -> bool {
+    clean == "uh" || clean == "um" || clean == "hey" || clean == "hey dive"
+        || clean == "can you" || clean == "could you" || clean == "please"
+        || clean == "open" || clean == "open the" || clean == "go to"
+        || clean == "launch" || clean == "start" || clean == "close"
+}
+
+pub fn steerer_push_partial(mut st: WordSteerer, transcript: str) -> dive_core.SteerEvent {
+    let norm = std.text.ascii_lower_str(transcript.trim())
+    if norm.is_empty() {
+        return dive_core.SteerEvent { kind: "none", full: "", delta: "", revision: st.revision }
+    }
+
+    if is_stop_phrase(norm) {
+        st.revision += 1
+        st.last_emitted_count = 0
+        st.has_started = false
+        st.prepared_emitted = false
+        return dive_core.SteerEvent { kind: "stop", full: norm, delta: "", revision: st.revision }
+    }
+
+    if is_hold_phrase(norm) {
+        st.revision += 1
+        return dive_core.SteerEvent { kind: "hold", full: norm, delta: "", revision: st.revision }
+    }
+
+    let words = dive_core.split_words(norm)
+    let count = words.len()
+
+    if is_leadin_phrase(norm) {
+        if !st.prepared_emitted {
+            st.prepared_emitted = true
+            return dive_core.SteerEvent { kind: "prepare", full: norm, delta: "", revision: st.revision }
+        }
+        return dive_core.SteerEvent { kind: "none", full: norm, delta: "", revision: st.revision }
+    }
+
+    // Immediate emission for crisp 2-word commands like "open downloads" / "scroll down"
+    let fast_two = !st.has_started && count == 2
+        && (words[0] == "open" || words[0] == "launch" || words[0] == "scroll" || words[0] == "volume" || words[0] == "workspace" || words[0] == "scratch" || words[0] == "close")
+
+    if fast_two || (count >= st.last_emitted_count + st.stride) {
+        let delta = dive_core.join_words(words.view_of(), st.last_emitted_count)
+        st.last_emitted_count = count
+        st.revision += 1
+        st.has_started = true
+        return dive_core.SteerEvent { kind: "partial", full: norm, delta: delta, revision: st.revision }
+    }
+
+    dive_core.SteerEvent { kind: "none", full: norm, delta: "", revision: st.revision }
+}
+
+pub fn steerer_finalize(mut st: WordSteerer, transcript: str) -> dive_core.SteerEvent {
+    let norm = std.text.ascii_lower_str(transcript.trim())
+    if norm.is_empty() {
+        st.last_emitted_count = 0
+        st.has_started = false
+        st.prepared_emitted = false
+        return dive_core.SteerEvent { kind: "none", full: "", delta: "", revision: st.revision }
+    }
+    let words = dive_core.split_words(norm)
+    let count = words.len()
+    let delta = if count > st.last_emitted_count {
+        dive_core.join_words(words.view_of(), st.last_emitted_count)
+    } else {
+        ""
+    }
+    st.revision += 1
+    let rev = st.revision
+    st.last_emitted_count = 0
+    st.has_started = false
+    st.prepared_emitted = false
+    dive_core.SteerEvent { kind: "finalize", full: norm, delta: delta, revision: rev }
+}

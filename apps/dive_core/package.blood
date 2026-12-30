@@ -1,0 +1,4 @@
+Package {
+    name: "dive_core"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process]
+}

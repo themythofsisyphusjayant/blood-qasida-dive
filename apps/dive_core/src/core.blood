@@ -1,0 +1,176 @@
+namespace dive_core
+
+pub struct DiveConfig {
+    pub qasida_bin: str
+    pub provider: str
+    pub model: str
+    pub api_base: str
+    pub dry_run: bool
+    pub consent_strict: bool
+    pub steer_stride: u64
+    pub compact_at_turn: u64
+    pub compact_window: u64
+    pub settle_calm_frames: u64
+    pub trace_path: str
+}
+
+pub fn default_config() -> DiveConfig needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let qbin = std.sys.Env.var("DIVE_QASIDA_BIN") ?? "build/qasida_core"
+    let prov = std.sys.Env.var("DIVE_PROVIDER") ?? "mock"
+    let model = std.sys.Env.var("DIVE_MODEL") ?? "gemini-helium-low"
+    let base = std.sys.Env.var("DIVE_API_BASE") ?? "https://api.openai.com/v1"
+    let trace = std.path.join(home, ".cache/blood-qasida-dive/trace.jsonl")
+    DiveConfig {
+        qasida_bin: qbin,
+        provider: prov,
+        model: model,
+        api_base: base,
+        dry_run: true,
+        consent_strict: true,
+        steer_stride: 3,
+        compact_at_turn: 7,
+        compact_window: 10,
+        settle_calm_frames: 2,
+        trace_path: trace,
+    }
+}
+
+pub struct RouteDecision {
+    pub matched: bool
+    pub kind: str
+    pub target: str
+    pub confidence: u64
+    pub reason: str
+}
+
+pub struct SafetyVerdict {
+    pub allowed: bool
+    pub kind: str
+    pub value: str
+    pub reason: str
+}
+
+pub struct CvDelta {
+    pub changed: bool
+    pub widespread: bool
+    pub window_switched: bool
+    pub global_mad_milli: u64
+    pub edge_mad_milli: u64
+    pub max_tile_mad_milli: u64
+    pub changed_tiles: u64
+    pub dirty_mask: str
+    pub bbox: str
+    pub elapsed_us: u64
+}
+
+pub struct AgendaTask {
+    pub id: u64
+    pub goal: str
+    pub state: str
+    pub notes: str
+}
+
+pub struct SteerEvent {
+    pub kind: str
+    pub full: str
+    pub delta: str
+    pub revision: u64
+}
+
+pub struct TraceEvent {
+    pub ts_ms: u64
+    pub revision: u64
+    pub stage: str
+    pub summary: str
+    pub qasida_us: u64
+    pub tool_us: u64
+    pub model_us: u64
+    pub ok: bool
+}
+
+pub fn state_dir() -> str needs { std.sys.Env } {
+    let xdg = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    if !xdg.is_empty() {
+        return std.path.join(xdg, "blood-qasida-dive")
+    }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    std.path.join(home, ".cache/blood-qasida-dive")
+}
+
+pub fn read_text_or(path: str, fallback: str) -> str needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists(path)? {
+            return fallback.clone()
+        }
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fallback.clone()
+        std.Malformed { .. } => fallback.clone()
+    }
+}
+
+pub fn parse_kv_u64(token: str, prefix: str, fallback: u64) -> u64 {
+    if !token.starts_with(prefix) {
+        return fallback
+    }
+    let rest = token[prefix.len()..token.len()]
+    std.num.parse_u64(rest) catch {
+        std.Malformed { .. } => fallback
+        std.Overflow { .. } => fallback
+    }
+}
+
+pub fn parse_kv_str(token: str, prefix: str, fallback: str) -> str {
+    if !token.starts_with(prefix) {
+        return fallback.clone()
+    }
+    token[prefix.len()..token.len()]
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = s.replace("\\", "\\\\")
+    let out = out.replace("\"", "\\\"")
+    let out = out.replace("\n", "\\n")
+    let out = out.replace("\r", "\\r")
+    out.replace("\t", "\\t")
+}
+
+pub fn count_words(s: str) -> u64 {
+    let t = s.trim()
+    if t.is_empty() {
+        return 0
+    }
+    let parts = t.split(" ")
+    let n: u64 = 0
+    for p in parts {
+        if !p.trim().is_empty() {
+            n += 1
+        }
+    }
+    n
+}
+
+pub fn split_words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = s.trim()
+    if t.is_empty() {
+        return out
+    }
+    for p in t.split(" ") {
+        let w = p.trim()
+        if !w.is_empty() {
+            out.push(w)
+        }
+    }
+    out
+}
+
+pub fn join_words(words: [str], start: u64) -> str {
+    let parts: Vec<str> = []
+    let n = words.len()
+    for i in start..n {
+        parts.push(words[i].clone())
+    }
+    std.text.join(parts, " ")
+}

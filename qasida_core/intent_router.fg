@@ -1,0 +1,298 @@
+// Qasida 3.0.1 — Deterministic Fast-Path Intent Router (BUA Dive local.rs port)
+//
+// Recognizes clear control signals and local desktop commands in microseconds
+// with zero LLM turns. Unrecognized or multi-step reasoning commands return
+// `LLM\t<normalized>` so the Blood orchestrator forwards them to the planner.
+
+import "util.fg";
+
+struct RouteResult {
+    matched: bool;
+    kind: str;
+    target: str;
+    confidence: int;
+    reason: str;
+}
+
+fn route_hit(kind: str, target: str, confidence: int, reason: str) -> RouteResult {
+    return RouteResult {
+        matched: true,
+        kind: kind,
+        target: target,
+        confidence: confidence,
+        reason: reason,
+    };
+}
+
+fn route_llm(normalized: str) -> RouteResult {
+    return RouteResult {
+        matched: false,
+        kind: "llm",
+        target: normalized,
+        confidence: 0,
+        reason: "needs_planner",
+    };
+}
+
+fn norm_text(raw: str) -> str {
+    let trimmed: str = trim(raw);
+    let lower: str = ascii_lower(trimmed);
+    let mut out: str = "";
+    let mut prev_space: bool = true;
+    let n: int = len(lower);
+    let mut i: int = 0;
+    while i < n {
+        let ch: str = substr(lower, i, 1);
+        // Strip basic punctuation to keep command matching crisp
+        if ch == "," || ch == "." || ch == "!" || ch == "?" || ch == ";" || ch == ":" {
+            i = i + 1;
+        } else if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+            if !prev_space {
+                out = out + " ";
+                prev_space = true;
+            }
+            i = i + 1;
+        } else {
+            out = out + ch;
+            prev_space = false;
+            i = i + 1;
+        }
+    }
+    return trim(out);
+}
+
+fn strip_prefix_once(s: str, prefix: str) -> str {
+    if starts_with(s, prefix) {
+        return trim(substr(s, len(prefix), len(s) - len(prefix)));
+    }
+    return s;
+}
+
+fn strip_polite_leadin(s: str) -> str {
+    let mut cur: str = s;
+    cur = strip_prefix_once(cur, "hey dive ");
+    cur = strip_prefix_once(cur, "ok dive ");
+    cur = strip_prefix_once(cur, "please ");
+    cur = strip_prefix_once(cur, "can you please ");
+    cur = strip_prefix_once(cur, "can you ");
+    cur = strip_prefix_once(cur, "could you please ");
+    cur = strip_prefix_once(cur, "could you ");
+    cur = strip_prefix_once(cur, "would you ");
+    return trim(cur);
+}
+
+fn is_incomplete_leadin(s: str) -> bool {
+    return s == ""
+        || s == "uh"
+        || s == "um"
+        || s == "hey"
+        || s == "hey dive"
+        || s == "can you"
+        || s == "could you"
+        || s == "please"
+        || s == "open"
+        || s == "open the"
+        || s == "go to"
+        || s == "go to the"
+        || s == "switch to"
+        || s == "switch to workspace"
+        || s == "launch"
+        || s == "start"
+        || s == "close"
+        || s == "search"
+        || s == "search for";
+}
+
+fn has_multi_step_connector(s: str) -> bool {
+    let parts: [str] = split(s, " ");
+    let n: int = len(parts);
+    let mut i: int = 0;
+    while i < n {
+        let w: str = parts[i];
+        if w == "and" || w == "then" || w == "after" || w == "while" || w == "draw" || w == "write" || w == "explain" || w == "summarize" || w == "email" || w == "send" {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn map_open_target(target: str) -> RouteResult {
+    if target == "downloads" || target == "download" || target == "downloads folder" {
+        return route_hit("open_path", "~/Downloads", 98, "local_folder");
+    }
+    if target == "documents" || target == "docs" || target == "documents folder" {
+        return route_hit("open_path", "~/Documents", 98, "local_folder");
+    }
+    if target == "desktop" || target == "desktop folder" {
+        return route_hit("open_path", "~/Desktop", 98, "local_folder");
+    }
+    if target == "home" || target == "home folder" {
+        return route_hit("open_path", "~", 98, "local_folder");
+    }
+    if target == "pictures" || target == "photos" || target == "images" {
+        return route_hit("open_path", "~/Pictures", 96, "local_folder");
+    }
+    if target == "music" {
+        return route_hit("open_path", "~/Music", 96, "local_folder");
+    }
+    if target == "videos" {
+        return route_hit("open_path", "~/Videos", 96, "local_folder");
+    }
+    if target == "terminal" || target == "console" || target == "shell" || target == "xfce terminal" {
+        return route_hit("open_app", "xfce4-terminal", 97, "local_app");
+    }
+    if target == "browser" || target == "web browser" || target == "firefox" {
+        return route_hit("open_app", "firefox", 95, "local_app");
+    }
+    if target == "chromium" || target == "chrome" {
+        return route_hit("open_app", "chromium", 95, "local_app");
+    }
+    if target == "files" || target == "file manager" || target == "thunar" {
+        return route_hit("open_app", "thunar", 97, "local_app");
+    }
+    if target == "calculator" || target == "calc" {
+        return route_hit("open_app", "galculator", 96, "local_app");
+    }
+    if target == "settings" || target == "control center" || target == "preferences" {
+        return route_hit("open_app", "xfce4-settings-manager", 95, "local_app");
+    }
+    if target == "editor" || target == "text editor" || target == "notepad" || target == "mousepad" {
+        return route_hit("open_app", "mousepad", 95, "local_app");
+    }
+    if target == "task manager" || target == "monitor" {
+        return route_hit("open_app", "xfce4-taskmanager", 95, "local_app");
+    }
+    if target == "youtube" {
+        return route_hit("open_url", "https://www.youtube.com", 95, "local_url");
+    }
+    if target == "github" {
+        return route_hit("open_url", "https://github.com", 95, "local_url");
+    }
+    return route_llm(target);
+}
+
+fn route_intent(raw: str) -> RouteResult {
+    let clean: str = strip_polite_leadin(norm_text(raw));
+
+    if clean == "" || is_incomplete_leadin(clean) {
+        return route_hit("prepare", "session", 90, "incomplete_leadin");
+    }
+
+    // Immediate control signals (highest priority, override connectors)
+    if clean == "stop" || clean == "cancel" || clean == "abort" || clean == "escape" || clean == "halt" || clean == "stop everything" {
+        return route_hit("control", "stop", 100, "control_stop");
+    }
+    if clean == "wait" || clean == "hold" || clean == "hold on" || clean == "pause" || clean == "actually" {
+        return route_hit("control", "hold", 99, "control_hold");
+    }
+    if clean == "resume" || clean == "continue" || clean == "go on" || clean == "keep going" {
+        return route_hit("control", "resume", 98, "control_resume");
+    }
+    if clean == "scratch that" || clean == "never mind" || clean == "nevermind" || clean == "forget that" || clean == "drop this" {
+        return route_hit("control", "scratch_that", 99, "agenda_pop");
+    }
+    if clean == "dont do the previous task" || clean == "don't do the previous task" || clean == "drop previous" || clean == "cancel previous" || clean == "skip previous" {
+        return route_hit("control", "drop_previous", 99, "agenda_drop_previous");
+    }
+    if clean == "hide" || clean == "hide the output" || clean == "dismiss" || clean == "done reading" {
+        return route_hit("control", "hide_output", 97, "ui_dismiss");
+    }
+    if clean == "quiet" || clean == "shush" || clean == "mute speech" || clean == "stop talking" {
+        return route_hit("control", "quiet", 98, "tts_stop");
+    }
+
+    // Multi-step or reasoning prompts must go to the planner LLM
+    if has_multi_step_connector(clean) {
+        return route_llm(clean);
+    }
+
+    // App / folder / URL launchers
+    if starts_with(clean, "open the ") {
+        let r: RouteResult = map_open_target(strip_prefix_once(clean, "open the "));
+        if r.matched { return r; }
+    }
+    if starts_with(clean, "open ") {
+        let r: RouteResult = map_open_target(strip_prefix_once(clean, "open "));
+        if r.matched { return r; }
+    }
+    if starts_with(clean, "launch ") {
+        let r: RouteResult = map_open_target(strip_prefix_once(clean, "launch "));
+        if r.matched { return r; }
+    }
+    if starts_with(clean, "start ") {
+        let r: RouteResult = map_open_target(strip_prefix_once(clean, "start "));
+        if r.matched { return r; }
+    }
+    if starts_with(clean, "go to ") {
+        let r: RouteResult = map_open_target(strip_prefix_once(clean, "go to "));
+        if r.matched { return r; }
+    }
+
+    // Audio / media
+    if clean == "volume up" || clean == "turn it up" || clean == "louder" || clean == "increase volume" {
+        return route_hit("volume", "up", 97, "local_audio");
+    }
+    if clean == "volume down" || clean == "turn it down" || clean == "quieter" || clean == "decrease volume" {
+        return route_hit("volume", "down", 97, "local_audio");
+    }
+    if clean == "mute" || clean == "unmute" || clean == "toggle mute" {
+        return route_hit("volume", "toggle", 97, "local_audio");
+    }
+    if clean == "play" || clean == "play pause" || clean == "pause music" || clean == "resume music" {
+        return route_hit("media", "play-pause", 96, "local_media");
+    }
+    if clean == "next track" || clean == "next song" || clean == "skip song" || clean == "skip track" {
+        return route_hit("media", "next", 96, "local_media");
+    }
+    if clean == "previous track" || clean == "previous song" || clean == "last song" {
+        return route_hit("media", "previous", 96, "local_media");
+    }
+
+    // Scrolling & window controls
+    if clean == "scroll down" || clean == "page down" {
+        return route_hit("scroll", "down", 97, "local_input");
+    }
+    if clean == "scroll up" || clean == "page up" {
+        return route_hit("scroll", "up", 97, "local_input");
+    }
+    if clean == "close window" || clean == "close this window" || clean == "close this" {
+        return route_hit("key", "alt+F4", 95, "local_window");
+    }
+    if clean == "close tab" || clean == "close this tab" {
+        return route_hit("key", "ctrl+w", 96, "local_window");
+    }
+    if clean == "new tab" || clean == "open new tab" {
+        return route_hit("key", "ctrl+t", 96, "local_window");
+    }
+    if clean == "copy" || clean == "copy that" {
+        return route_hit("key", "ctrl+c", 96, "local_input");
+    }
+    if clean == "paste" || clean == "paste that" {
+        return route_hit("key", "ctrl+v", 96, "local_input");
+    }
+    if clean == "undo" || clean == "undo that" {
+        return route_hit("key", "ctrl+z", 96, "local_input");
+    }
+    if clean == "take screenshot" || clean == "screenshot" || clean == "capture screen" {
+        return route_hit("screenshot", "screen", 96, "local_capture");
+    }
+
+    // Workspaces 1..9
+    if starts_with(clean, "workspace ") || starts_with(clean, "switch to workspace ") {
+        let mut num_s: str = strip_prefix_once(clean, "switch to workspace ");
+        num_s = strip_prefix_once(num_s, "workspace ");
+        if len(num_s) == 1 && num_s >= "1" && num_s <= "9" {
+            return route_hit("workspace", num_s, 97, "local_workspace");
+        }
+    }
+
+    return route_llm(clean);
+}
+
+fn format_route(r: RouteResult) -> str {
+    if r.matched {
+        return "MATCH\t" + r.kind + "\t" + r.target + "\t" + fmt_int(r.confidence) + "\t" + r.reason;
+    }
+    return "LLM\t" + r.target;
+}

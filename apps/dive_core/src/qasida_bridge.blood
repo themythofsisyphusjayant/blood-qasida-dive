@@ -1,0 +1,167 @@
+namespace dive_core
+
+fn run_qasida(bin_path: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(bin_path)
+        cmd.args = args.clone()
+        let out = std.sys.Process.run(cmd)?
+        (true, out.stdout.trim())
+    } catch {
+        std.sys.IoError { .. } => (false, "")
+        std.sys.Nonzero { .. } => (false, "")
+    }
+}
+
+fn run_qasida_any_exit(bin_path: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(bin_path)
+        cmd.args = args.clone()
+        let out = std.sys.Process.run(cmd)?
+        (true, out.stdout.trim())
+    } catch {
+        std.sys.IoError { .. } => (false, "")
+        std.sys.Nonzero { output } => (false, output.stdout.trim())
+    }
+}
+
+pub fn qasida_version(bin_path: str) -> str needs { std.sys.Process } {
+    let (ok, out) = run_qasida(bin_path, ["version"])
+    if ok {
+        return out
+    }
+    "unavailable"
+}
+
+pub fn qasida_selftest(bin_path: str) -> (bool, str) needs { std.sys.Process } {
+    run_qasida(bin_path, ["selftest"])
+}
+
+pub fn parse_route_line(line: str) -> RouteDecision {
+    let cols = line.trim().split("\t")
+    if cols.len() >= 5 && cols[0] == "MATCH" {
+        let conf = std.num.parse_u64(cols[3]) catch {
+            std.Malformed { .. } => 0
+            std.Overflow { .. } => 0
+        }
+        return RouteDecision {
+            matched: true,
+            kind: cols[1].clone(),
+            target: cols[2].clone(),
+            confidence: conf,
+            reason: cols[4].clone(),
+        }
+    }
+    if cols.len() >= 2 && cols[0] == "LLM" {
+        return RouteDecision {
+            matched: false,
+            kind: "llm",
+            target: cols[1].clone(),
+            confidence: 0,
+            reason: "needs_planner",
+        }
+    }
+    RouteDecision {
+        matched: false,
+        kind: "llm",
+        target: line.trim(),
+        confidence: 0,
+        reason: "fallback_planner",
+    }
+}
+
+pub fn qasida_route(bin_path: str, utterance: str) -> RouteDecision needs { std.sys.Process } {
+    let (ok, out) = run_qasida(bin_path, ["route", utterance.clone()])
+    if !ok {
+        return RouteDecision {
+            matched: false,
+            kind: "llm",
+            target: utterance.clone(),
+            confidence: 0,
+            reason: "qasida_unavailable",
+        }
+    }
+    parse_route_line(out)
+}
+
+pub fn parse_verdict_line(line: str) -> SafetyVerdict {
+    let cols = line.trim().split("\t")
+    if cols.len() >= 4 && cols[0] == "ALLOW" {
+        return SafetyVerdict {
+            allowed: true,
+            kind: cols[1].clone(),
+            value: cols[2].clone(),
+            reason: cols[3].clone(),
+        }
+    }
+    if cols.len() >= 3 && cols[0] == "DENY" {
+        return SafetyVerdict {
+            allowed: false,
+            kind: cols[1].clone(),
+            value: "",
+            reason: cols[2].clone(),
+        }
+    }
+    SafetyVerdict {
+        allowed: false,
+        kind: "unknown",
+        value: "",
+        reason: "malformed_verdict",
+    }
+}
+
+pub fn qasida_validate(bin_path: str, kind: str, value: str) -> SafetyVerdict needs { std.sys.Process } {
+    let (_, out) = run_qasida_any_exit(bin_path, ["validate", kind.clone(), value.clone()])
+    if out.trim().is_empty() {
+        return SafetyVerdict {
+            allowed: false,
+            kind: kind.clone(),
+            value: "",
+            reason: "qasida_validate_error",
+        }
+    }
+    parse_verdict_line(out)
+}
+
+pub fn parse_delta_line(line: str) -> Option<CvDelta> {
+    let cols = line.trim().split("\t")
+    if cols.len() < 11 || cols[0] != "DELTA" {
+        return .None
+    }
+    let changed = parse_kv_u64(cols[1], "changed=", 0) != 0
+    let widespread = parse_kv_u64(cols[2], "widespread=", 0) != 0
+    let switched = parse_kv_u64(cols[3], "window_switched=", 0) != 0
+    let g_mad = parse_kv_u64(cols[4], "global_mad_milli=", 0)
+    let e_mad = parse_kv_u64(cols[5], "edge_mad_milli=", 0)
+    let m_mad = parse_kv_u64(cols[6], "max_tile_mad_milli=", 0)
+    let tiles = parse_kv_u64(cols[7], "changed_tiles=", 0)
+    let mask = parse_kv_str(cols[8], "dirty_mask=", "0x000000000000").clone()
+    let bbox = parse_kv_str(cols[9], "box=", "0,0,0,0").clone()
+    let elapsed = parse_kv_u64(cols[10], "elapsed_us=", 0)
+    .Some(CvDelta {
+        changed: changed,
+        widespread: widespread,
+        window_switched: switched,
+        global_mad_milli: g_mad,
+        edge_mad_milli: e_mad,
+        max_tile_mad_milli: m_mad,
+        changed_tiles: tiles,
+        dirty_mask: mask,
+        bbox: bbox,
+        elapsed_us: elapsed,
+    })
+}
+
+pub struct CvFramePair {
+    pub prev_path: str
+    pub curr_path: str
+    pub prev_win: str
+    pub curr_win: str
+}
+
+pub fn qasida_cv_diff(bin_path: str, pair: CvFramePair) -> Option<CvDelta> needs { std.sys.Process } {
+    let (ok, out) = run_qasida(bin_path, ["cv-diff", pair.prev_path.clone(), pair.curr_path.clone(), pair.prev_win.clone(), pair.curr_win.clone()])
+    if !ok {
+        return .None
+    }
+    parse_delta_line(out)
+}

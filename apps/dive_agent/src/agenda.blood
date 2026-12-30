@@ -1,0 +1,114 @@
+namespace dive_agent
+
+// Interruptible LIFO task agenda inspired by BUA Dive's `agenda.rs`.
+//
+// While running task A ("draw a house"), saying "Open Calculator" pushes B on
+// top and marks A paused. Completing or saying "scratch that" pops B and
+// resumes A. Saying "don't do the previous task" removes A beneath B.
+pub struct TaskAgenda {
+    pub stack: Vec<dive_core.AgendaTask>
+    pub next_id: u64
+}
+
+pub fn new_agenda() -> TaskAgenda {
+    TaskAgenda {
+        stack: [],
+        next_id: 1,
+    }
+}
+
+pub fn agenda_push(mut ag: TaskAgenda, goal: str, notes: str) -> u64 {
+    let n = ag.stack.len()
+    if n > 0 {
+        let top = ag.stack[n - 1].clone()
+        if top.state == "active" {
+            let paused = dive_core.AgendaTask {
+                id: top.id,
+                goal: top.goal,
+                state: "paused",
+                notes: top.notes,
+            }
+            let fallback = paused.clone()
+            let _ = ag.stack.pop() catch {
+                NotFound { .. } => fallback
+            }
+            ag.stack.push(paused)
+        }
+    }
+    let id = ag.next_id
+    ag.next_id += 1
+    ag.stack.push(dive_core.AgendaTask {
+        id: id,
+        goal: goal.clone(),
+        state: "active",
+        notes: notes.clone(),
+    })
+    id
+}
+
+pub fn agenda_active(ag: TaskAgenda) -> Option<dive_core.AgendaTask> {
+    let n = ag.stack.len()
+    if n == 0 {
+        return .None
+    }
+    ag.stack.get_cloned(n - 1)
+}
+
+pub fn agenda_complete_or_scratch(mut ag: TaskAgenda) -> (Option<dive_core.AgendaTask>, Option<dive_core.AgendaTask>) {
+    if ag.stack.is_empty() {
+        return (.None, .None)
+    }
+    let dropped = ag.stack.pop() catch {
+        NotFound { .. } => return (.None, .None)
+    }
+    let n = ag.stack.len()
+    if n == 0 {
+        return (.Some(dropped), .None)
+    }
+    let prev = ag.stack.pop() catch {
+        NotFound { .. } => return (.Some(dropped), .None)
+    }
+    let resumed = dive_core.AgendaTask {
+        id: prev.id,
+        goal: prev.goal,
+        state: "active",
+        notes: prev.notes,
+    }
+    ag.stack.push(resumed.clone())
+    (.Some(dropped), .Some(resumed))
+}
+
+pub fn agenda_drop_previous(mut ag: TaskAgenda) -> Option<dive_core.AgendaTask> {
+    let n = ag.stack.len()
+    if n < 2 {
+        return .None
+    }
+    let active = ag.stack.pop() catch {
+        NotFound { .. } => return .None
+    }
+    let removed = ag.stack.pop() catch {
+        NotFound { .. } => {
+            ag.stack.push(active)
+            return .None
+        }
+    }
+    ag.stack.push(active)
+    .Some(removed)
+}
+
+pub fn agenda_clear(mut ag: TaskAgenda) {
+    ag.stack.clear()
+}
+
+pub fn agenda_format(ag: TaskAgenda) -> str {
+    let lines: Vec<str> = []
+    let n = ag.stack.len()
+    if n == 0 {
+        return "(agenda empty)"
+    }
+    for i in 0..n {
+        let t = ag.stack[i].clone()
+        lines.push("#${t.id} [${t.state}] ${t.goal}")
+    }
+    std.text.join(lines, "\n")
+}

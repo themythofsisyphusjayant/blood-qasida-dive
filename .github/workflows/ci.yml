@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang gcc curl python3 python3-venv xdotool
+
+      - name: Install Blood 0.0.28 toolchain
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Qasida 3.0.1 toolchain
+        run: |
+          python3 -m venv "$HOME/.venv/qasida"
+          "$HOME/.venv/qasida/bin/pip" install --upgrade pip qasida==3.0.1
+          echo "$HOME/.venv/qasida/bin" >> "$GITHUB_PATH"
+
+      - name: Check, lint, and test Qasida core
+        run: |
+          qasida --version
+          qasida check qasida_core/main.fg --dump-capabilities --dump-effects
+          mkdir -p build
+          qasida build qasida_core/main.fg -o build/qasida_core
+          ./build/qasida_core selftest
+
+      - name: Check, test, lint, and build Blood orchestrator
+        run: |
+          blood --version
+          blood check
+          blood test
+          blood lint
+          blood build dive_agent.main -o build/dive_agent
+          ls -lh build/
+
+      - name: End-to-end hybrid verification
+        run: |
+          chmod +x scripts/verify.sh scripts/voice_stream.sh
+          ./scripts/verify.sh
+
+      - name: Upload built binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-qasida-dive-linux-x86_64
+          path: build/

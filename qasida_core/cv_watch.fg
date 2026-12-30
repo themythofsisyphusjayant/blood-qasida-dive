@@ -1,0 +1,434 @@
+// Qasida 3.0.1 — Computer Vision Change & Settle Detector (BUA Dive cv_watch port)
+//
+// Operates on 96x54 grayscale luma frames (5184 pixels) partitioned into an
+// 8x6 grid of 48 tiles (each 12x9 px). Computes a 3x3 Sobel edge-magnitude frame
+// and compares consecutive frames to detect meaningful UI state transitions and
+// visual settling with zero LLM turns.
+//
+// Supported input image formats (via read_bytes):
+//   - P5 (binary PGM, maxval 255) — grayscale 96x54
+//   - P6 (binary PPM, maxval 255) — RGB 96x54 converted via integer Rec.601 luma
+//   - P2 (ASCII PGM)              — convenient for deterministic tests/fixtures
+
+import "util.fg";
+
+const CV_W: int = 96;
+const CV_H: int = 54;
+const CV_PIXELS: int = 5184;
+const TILE_COLS: int = 8;
+const TILE_ROWS: int = 6;
+const TILE_W: int = 12;
+const TILE_H: int = 9;
+const TOTAL_TILES: int = 48;
+
+struct LumaFrame {
+    width: int;
+    height: int;
+    window_id: int;
+    luma: [int];
+    edges: [int];
+}
+
+struct FrameDelta {
+    global_mad_milli: int;
+    edge_mad_milli: int;
+    max_tile_mad_milli: int;
+    changed_tiles: int;
+    dirty_mask_lo: int;
+    dirty_mask_hi: int;
+    window_switched: bool;
+    is_visual_change: bool;
+    is_widespread: bool;
+    box_left: int;
+    box_top: int;
+    box_width: int;
+    box_height: int;
+}
+
+fn clamp_u8(v: int) -> int {
+    if v < 0 {
+        return 0;
+    }
+    if v > 255 {
+        return 255;
+    }
+    return v;
+}
+
+fn is_ws(b: int) -> bool {
+    return b == 32 || b == 9 || b == 10 || b == 13;
+}
+
+fn skip_ws_and_comments(data: [int], start: int) -> int {
+    let n: int = len(data);
+    let mut i: int = start;
+    while i < n {
+        let b: int = data[i];
+        if is_ws(b) {
+            i = i + 1;
+        } else if b == 35 {
+            // '#' comment to end of line
+            while i < n && data[i] != 10 {
+                i = i + 1;
+            }
+        } else {
+            return i;
+        }
+    }
+    return i;
+}
+
+struct TokenRead {
+    value: int;
+    next_idx: int;
+    ok: bool;
+}
+
+fn read_ascii_int(data: [int], start: int) -> TokenRead {
+    let n: int = len(data);
+    let mut i: int = skip_ws_and_comments(data, start);
+    if i >= n {
+        return TokenRead { value: 0, next_idx: i, ok: false };
+    }
+    let mut val: int = 0;
+    let mut digits: int = 0;
+    while i < n && data[i] >= 48 && data[i] <= 57 {
+        val = val * 10 + (data[i] - 48);
+        digits = digits + 1;
+        i = i + 1;
+    }
+    return TokenRead { value: val, next_idx: i, ok: digits > 0 };
+}
+
+fn compute_sobel_edges(luma: [int], width: int, height: int) -> [int] {
+    let total: int = width * height;
+    let mut edges: [int] = [];
+    let mut k: int = 0;
+    while k < total {
+        push(edges, 0);
+        k = k + 1;
+    }
+    let mut y: int = 1;
+    while y < height - 1 {
+        let row_m: int = (y - 1) * width;
+        let row_0: int = y * width;
+        let row_p: int = (y + 1) * width;
+        let mut x: int = 1;
+        while x < width - 1 {
+            let p00: int = luma[row_m + x - 1];
+            let p01: int = luma[row_m + x];
+            let p02: int = luma[row_m + x + 1];
+            let p10: int = luma[row_0 + x - 1];
+            let p12: int = luma[row_0 + x + 1];
+            let p20: int = luma[row_p + x - 1];
+            let p21: int = luma[row_p + x];
+            let p22: int = luma[row_p + x + 1];
+
+            let gx: int = (p02 + 2 * p12 + p22) - (p00 + 2 * p10 + p20);
+            let gy: int = (p20 + 2 * p21 + p22) - (p00 + 2 * p01 + p02);
+            let mag: int = (abs(gx) + abs(gy)) / 4;
+            edges[row_0 + x] = clamp_u8(mag);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return edges;
+}
+
+fn build_luma_frame(luma_in: [int], window_id: int) -> LumaFrame {
+    let mut luma: [int] = [];
+    let mut i: int = 0;
+    while i < CV_PIXELS {
+        if i < len(luma_in) {
+            push(luma, clamp_u8(luma_in[i]));
+        } else {
+            push(luma, 0);
+        }
+        i = i + 1;
+    }
+    let edges: [int] = compute_sobel_edges(luma, CV_W, CV_H);
+    return LumaFrame {
+        width: CV_W,
+        height: CV_H,
+        window_id: window_id,
+        luma: luma,
+        edges: edges,
+    };
+}
+
+fn sample_luma_bilinear_nn(src: [int], src_w: int, src_h: int, is_rgb: bool) -> [int] {
+    let mut out: [int] = [];
+    let mut y: int = 0;
+    while y < CV_H {
+        let sy: int = (y * src_h) / CV_H;
+        let mut x: int = 0;
+        while x < CV_W {
+            let sx: int = (x * src_w) / CV_W;
+            let idx: int = sy * src_w + sx;
+            if is_rgb {
+                let b: int = idx * 3;
+                if b + 2 < len(src) {
+                    // Integer Rec.601 luma: (77*R + 150*G + 29*B) >> 8
+                    let l: int = (77 * src[b] + 150 * src[b + 1] + 29 * src[b + 2]) / 256;
+                    push(out, clamp_u8(l));
+                } else {
+                    push(out, 0);
+                }
+            } else {
+                if idx < len(src) {
+                    push(out, clamp_u8(src[idx]));
+                } else {
+                    push(out, 0);
+                }
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return out;
+}
+
+fn load_frame_from_pnm(path: str, window_id: int) -> LumaFrame {
+    let data: [int] = read_bytes(path);
+    assert(len(data) >= 7, "PNM image too small");
+    assert(data[0] == 80, "expected PNM magic 'P'");
+    let magic: int = data[1];
+    assert(magic == 50 || magic == 53 || magic == 54, "expected P2, P5, or P6 PNM format");
+
+    let w_tok: TokenRead = read_ascii_int(data, 2);
+    assert(w_tok.ok && w_tok.value > 0, "invalid PNM width");
+    let h_tok: TokenRead = read_ascii_int(data, w_tok.next_idx);
+    assert(h_tok.ok && h_tok.value > 0, "invalid PNM height");
+    let m_tok: TokenRead = read_ascii_int(data, h_tok.next_idx);
+    assert(m_tok.ok && m_tok.value > 0, "invalid PNM maxval");
+
+    let w: int = w_tok.value;
+    let h: int = h_tok.value;
+    let maxval: int = m_tok.value;
+    let expected: int = w * h;
+
+    if magic == 50 {
+        // ASCII PGM (P2)
+        let mut raw: [int] = [];
+        let mut pos: int = m_tok.next_idx;
+        let mut k: int = 0;
+        while k < expected {
+            let tok: TokenRead = read_ascii_int(data, pos);
+            assert(tok.ok, "truncated P2 pixel data");
+            let v: int = (tok.value * 255) / maxval;
+            push(raw, clamp_u8(v));
+            pos = tok.next_idx;
+            k = k + 1;
+        }
+        if w == CV_W && h == CV_H {
+            return build_luma_frame(raw, window_id);
+        }
+        return build_luma_frame(sample_luma_bilinear_nn(raw, w, h, false), window_id);
+    }
+
+    // Binary P5 or P6: skip single whitespace byte after maxval
+    let mut start: int = m_tok.next_idx;
+    if start < len(data) && is_ws(data[start]) {
+        start = start + 1;
+    }
+
+    let is_rgb: bool = magic == 54;
+    let mut total_bytes: int = expected;
+    if is_rgb {
+        total_bytes = expected * 3;
+    }
+    assert(start + total_bytes <= len(data), "truncated binary PNM payload");
+
+    let mut payload: [int] = [];
+    let mut i: int = 0;
+    while i < total_bytes {
+        let mut b: int = data[start + i];
+        if b < 0 {
+            b = b + 256;
+        }
+        if maxval != 255 {
+            b = (b * 255) / maxval;
+        }
+        push(payload, clamp_u8(b));
+        i = i + 1;
+    }
+    if !is_rgb && w == CV_W && h == CV_H {
+        return build_luma_frame(payload, window_id);
+    }
+    return build_luma_frame(sample_luma_bilinear_nn(payload, w, h, is_rgb), window_id);
+}
+
+fn pow2_int(exp: int) -> int {
+    let mut r: int = 1;
+    let mut i: int = 0;
+    while i < exp {
+        r = r * 2;
+        i = i + 1;
+    }
+    return r;
+}
+
+fn compare_frames(prev: LumaFrame, curr: LumaFrame) -> FrameDelta {
+    let window_switched: bool = prev.window_id != curr.window_id;
+    let mut global_sum: int = 0;
+    let mut edge_sum: int = 0;
+    let mut max_tile_mad_milli: int = 0;
+    let mut changed_tiles: int = 0;
+    // Split 48-bit dirty mask into two 24-bit ints (safe on any integer width)
+    let mut mask_lo: int = 0;
+    let mut mask_hi: int = 0;
+
+    let mut min_col: int = TILE_COLS;
+    let mut min_row: int = TILE_ROWS;
+    let mut max_col: int = -1;
+    let mut max_row: int = -1;
+
+    let tile_px: int = TILE_W * TILE_H;
+    let mut row: int = 0;
+    while row < TILE_ROWS {
+        let mut col: int = 0;
+        while col < TILE_COLS {
+            let mut tile_sum: int = 0;
+            let mut tile_edge_sum: int = 0;
+            let y0: int = row * TILE_H;
+            let x0: int = col * TILE_W;
+            let mut ty: int = 0;
+            while ty < TILE_H {
+                let base: int = (y0 + ty) * CV_W + x0;
+                let mut tx: int = 0;
+                while tx < TILE_W {
+                    let idx: int = base + tx;
+                    let dl: int = abs(curr.luma[idx] - prev.luma[idx]);
+                    let de: int = abs(curr.edges[idx] - prev.edges[idx]);
+                    tile_sum = tile_sum + dl;
+                    tile_edge_sum = tile_edge_sum + de;
+                    tx = tx + 1;
+                }
+                ty = ty + 1;
+            }
+            global_sum = global_sum + tile_sum;
+            edge_sum = edge_sum + tile_edge_sum;
+
+            let tile_mad_milli: int = (tile_sum * 1000) / tile_px;
+            let tile_edge_milli: int = (tile_edge_sum * 1000) / tile_px;
+            if tile_mad_milli > max_tile_mad_milli {
+                max_tile_mad_milli = tile_mad_milli;
+            }
+
+            // Tile dirty threshold matches BUA Dive spirit: luma MAD >= 6.0 or edge MAD >= 8.0
+            if tile_mad_milli >= 6000 || tile_edge_milli >= 8000 {
+                changed_tiles = changed_tiles + 1;
+                let bit_idx: int = row * TILE_COLS + col;
+                if bit_idx < 24 {
+                    mask_lo = mask_lo + pow2_int(bit_idx);
+                } else {
+                    mask_hi = mask_hi + pow2_int(bit_idx - 24);
+                }
+                if col < min_col { min_col = col; }
+                if col > max_col { max_col = col; }
+                if row < min_row { min_row = row; }
+                if row > max_row { max_row = row; }
+            }
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+
+    let global_mad_milli: int = (global_sum * 1000) / CV_PIXELS;
+    let edge_mad_milli: int = (edge_sum * 1000) / CV_PIXELS;
+
+    // Exact BUA Dive FrameDelta thresholds (scaled x1000):
+    //   window_switched || changed_tiles >= 2 || global_mad >= 3.2 || edge_mad >= 4.0 || max_tile_mad >= 14.0
+    let is_visual_change: bool =
+        window_switched
+        || changed_tiles >= 2
+        || global_mad_milli >= 3200
+        || edge_mad_milli >= 4000
+        || max_tile_mad_milli >= 14000;
+
+    let is_widespread: bool = window_switched || changed_tiles >= 20;
+
+    let mut box_left: int = 0;
+    let mut box_top: int = 0;
+    let mut box_width: int = 0;
+    let mut box_height: int = 0;
+    if max_col >= min_col && max_row >= min_row {
+        box_left = min_col * TILE_W;
+        box_top = min_row * TILE_H;
+        box_width = (max_col - min_col + 1) * TILE_W;
+        box_height = (max_row - min_row + 1) * TILE_H;
+    }
+
+    return FrameDelta {
+        global_mad_milli: global_mad_milli,
+        edge_mad_milli: edge_mad_milli,
+        max_tile_mad_milli: max_tile_mad_milli,
+        changed_tiles: changed_tiles,
+        dirty_mask_lo: mask_lo,
+        dirty_mask_hi: mask_hi,
+        window_switched: window_switched,
+        is_visual_change: is_visual_change,
+        is_widespread: is_widespread,
+        box_left: box_left,
+        box_top: box_top,
+        box_width: box_width,
+        box_height: box_height,
+    };
+}
+
+fn hex_nibble(n: int) -> str {
+    let digits: str = "0123456789abcdef";
+    return substr(digits, n, 1);
+}
+
+fn to_hex6(v: int) -> str {
+    let mut cur: int = v;
+    let mut out: str = "";
+    let mut i: int = 0;
+    while i < 6 {
+        let nib: int = cur % 16;
+        out = hex_nibble(nib) + out;
+        cur = cur / 16;
+        i = i + 1;
+    }
+    return out;
+}
+
+fn format_delta(d: FrameDelta, elapsed_us: int) -> str {
+    let mut ch: str = "0";
+    if d.is_visual_change { ch = "1"; }
+    let mut ws: str = "0";
+    if d.is_widespread { ws = "1"; }
+    let mut sw: str = "0";
+    if d.window_switched { sw = "1"; }
+    let mask_hex: str = "0x" + to_hex6(d.dirty_mask_hi) + to_hex6(d.dirty_mask_lo);
+    return "DELTA\t"
+        + "changed=" + ch
+        + "\twidespread=" + ws
+        + "\twindow_switched=" + sw
+        + "\tglobal_mad_milli=" + fmt_int(d.global_mad_milli)
+        + "\tedge_mad_milli=" + fmt_int(d.edge_mad_milli)
+        + "\tmax_tile_mad_milli=" + fmt_int(d.max_tile_mad_milli)
+        + "\tchanged_tiles=" + fmt_int(d.changed_tiles)
+        + "\tdirty_mask=" + mask_hex
+        + "\tbox=" + fmt_int(d.box_left) + "," + fmt_int(d.box_top) + "," + fmt_int(d.box_width) + "," + fmt_int(d.box_height)
+        + "\telapsed_us=" + fmt_int(elapsed_us);
+}
+
+fn make_synthetic_frame(fill: int, rect_x: int, rect_y: int, rect_w: int, rect_h: int, rect_val: int, win_id: int) -> LumaFrame {
+    let mut luma: [int] = [];
+    let mut y: int = 0;
+    while y < CV_H {
+        let mut x: int = 0;
+        while x < CV_W {
+            if x >= rect_x && x < rect_x + rect_w && y >= rect_y && y < rect_y + rect_h {
+                push(luma, rect_val);
+            } else {
+                push(luma, fill);
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return build_luma_frame(luma, win_id);
+}

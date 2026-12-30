@@ -1,0 +1,124 @@
+namespace dive_agent
+
+// Multi-provider planner adapter:
+//   - "mock"   : deterministic offline planner for testing & local verification
+//   - "openai" : BYOK OpenAI-compatible /chat/completions via curl + $DIVE_API_KEY
+//
+// Returns a compact action pair `(kind, value)` or `("reply", text)` so the
+// planner's job stays small — matching BUA Dive's low-effort model design.
+pub struct PlanStep {
+    pub ok: bool
+    pub kind: str
+    pub value: str
+    pub reply: str
+}
+
+fn mock_plan(goal: str) -> PlanStep {
+    let g = std.text.ascii_lower_str(goal.trim())
+    if g.contains("youtube") {
+        return PlanStep {
+            ok: true,
+            kind: "open_url",
+            value: "https://www.youtube.com",
+            reply: "Opening YouTube (mock planner step 1).",
+        }
+    }
+    if g.contains("github") {
+        return PlanStep {
+            ok: true,
+            kind: "open_url",
+            value: "https://github.com",
+            reply: "Opening GitHub (mock planner step 1).",
+        }
+    }
+    if g.contains("calculator") || g.contains("calc") {
+        return PlanStep {
+            ok: true,
+            kind: "open_app",
+            value: "galculator",
+            reply: "Launching calculator (mock planner).",
+        }
+    }
+    if g.contains("draw") {
+        return PlanStep {
+            ok: true,
+            kind: "open_app",
+            value: "mousepad",
+            reply: "Ready to draw — batched actions would execute then send 360p CV verify frame (mock planner).",
+        }
+    }
+    if g.contains("scroll") {
+        return PlanStep {
+            ok: true,
+            kind: "scroll",
+            value: "down",
+            reply: "Scrolling down (mock planner).",
+        }
+    }
+    PlanStep {
+        ok: true,
+        kind: "reply",
+        value: "",
+        reply: "[mock:${g}] planner received task; configure DIVE_PROVIDER=openai and DIVE_API_KEY for live model planning.",
+    }
+}
+
+fn parse_action_text(text: str) -> PlanStep {
+    let t = text.trim()
+    if t.starts_with("ACTION:") {
+        let rest = t[7..t.len()].trim()
+        let parts = rest.split(" ")
+        if parts.len() >= 2 {
+            let kind = parts[0].clone()
+            let val = dive_core.join_words(parts.view_of(), 1)
+            return PlanStep { ok: true, kind: kind, value: val, reply: t }
+        }
+    }
+    PlanStep { ok: true, kind: "reply", value: "", reply: t }
+}
+
+fn call_openai_byok(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
+    let key = std.sys.Env.var("DIVE_API_KEY") ?? ""
+    if key.is_empty() {
+        return PlanStep {
+            ok: false,
+            kind: "error",
+            value: "",
+            reply: "DIVE_API_KEY is not set; export it or use DIVE_PROVIDER=mock",
+        }
+    }
+    let url = "${cfg.api_base}/chat/completions"
+    let sys_prompt = "You are a desktop computer-use planner. Reply with ONE line: either 'ACTION: <kind> <value>' (kind in open_app, open_path, open_url, key, type, click, scroll, volume, media, workspace, screenshot) or a short plain-text answer."
+    let user_msg = if context_summary.is_empty() { goal } else { "Context: ${context_summary}\nGoal: ${goal}" }
+    let body = "{\"model\":\"${dive_core.json_escape(cfg.model)}\",\"max_tokens\":128,\"messages\":[{\"role\":\"system\",\"content\":\"${dive_core.json_escape(sys_prompt)}\"},{\"role\":\"user\",\"content\":\"${dive_core.json_escape(user_msg)}\"}]}"
+    let auth = "Authorization: Bearer ${key}"
+
+    let resp = try {
+        let cmd = std.sys.command("curl")
+        cmd.args = ["-sS", "--max-time", "20", "-H", "Content-Type: application/json", "-H", auth, "-d", body, url]
+        let out = std.sys.Process.run(cmd)?
+        out.stdout.clone()
+    } catch {
+        std.sys.IoError { .. } => return PlanStep { ok: false, kind: "error", value: "", reply: "curl failed to execute" }
+        std.sys.Nonzero { .. } => return PlanStep { ok: false, kind: "error", value: "", reply: "API request failed" }
+    }
+
+    let content = try {
+        std.json.Cursor.new(std.bytes.of_str(resp).view_of())
+            .field("choices")?
+            .index(0)?
+            .field("message")?
+            .field("content")?
+            .as_str()?
+    } catch {
+        std.json.Bad { .. } => return PlanStep { ok: false, kind: "error", value: "", reply: "unexpected API JSON response" }
+    }
+    parse_action_text(content)
+}
+
+pub fn plan_next(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
+    if cfg.provider == "openai" || cfg.provider == "byok" {
+        return call_openai_byok(cfg, goal, context_summary)
+    }
+    mock_plan(goal)
+}

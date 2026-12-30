@@ -1,0 +1,8 @@
+Package {
+    name: "dive_agent"
+    entry: "dive_agent.main"
+    caps: [.Fs, .Env, .Stdio, .Clock, .Process]
+    deps: [
+        Dep { name: "dive_core", source: .Path { path: "../dive_core" }, caps: [.Fs, .Env, .Stdio, .Clock, .Process] }
+    ]
+}

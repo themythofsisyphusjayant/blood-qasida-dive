@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DIVE="$ROOT/build/dive_agent"
+QCORE="$ROOT/build/qasida_core"
+export DIVE_QASIDA_BIN="$QCORE"
+
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR"' EXIT
+
+echo "=== 1. Qasida selftest ==="
+"$QCORE" selftest
+
+echo "=== 2. Hybrid doctor ==="
+"$DIVE" doctor
+
+echo "=== 3. Hybrid CV diff (P5 PGM 96x54 via Blood -> Qasida) ==="
+python3 - "$TMPDIR" <<'PY'
+import sys, pathlib
+d = pathlib.Path(sys.argv[1])
+W, H = 96, 54
+
+def write_p5(path, rect=None):
+    buf = bytearray([40] * (W * H))
+    if rect is not None:
+        rx, ry, rw, rh, val = rect
+        for y in range(ry, min(H, ry + rh)):
+            for x in range(rx, min(W, rx + rw)):
+                buf[y * W + x] = val
+    path.write_bytes(f"P5\n{W} {H}\n255\n".encode("ascii") + bytes(buf))
+
+def write_p6(path, rect=None):
+    buf = bytearray([40, 40, 40] * (W * H))
+    if rect is not None:
+        rx, ry, rw, rh, rgb = rect
+        for y in range(ry, min(H, ry + rh)):
+            for x in range(rx, min(W, rx + rw)):
+                idx = (y * W + x) * 3
+                buf[idx:idx+3] = bytes(rgb)
+    path.write_bytes(f"P6\n{W} {H}\n255\n".encode("ascii") + bytes(buf))
+
+write_p5(d / "f0.pgm")
+write_p5(d / "f1.pgm")
+write_p5(d / "f2.pgm", (24, 18, 24, 18, 220))
+write_p6(d / "c0.ppm")
+write_p6(d / "c1.ppm", (0, 0, 96, 54, (20, 200, 120)))
+PY
+
+SAME_OUT="$("$DIVE" cv-diff "$TMPDIR/f0.pgm" "$TMPDIR/f1.pgm" 1 1)"
+echo "same: $SAME_OUT"
+echo "$SAME_OUT" | grep -q "changed=false"
+echo "$SAME_OUT" | grep -q "tiles=0/48"
+
+MOVE_OUT="$("$DIVE" cv-diff "$TMPDIR/f0.pgm" "$TMPDIR/f2.pgm" 1 1)"
+echo "move: $MOVE_OUT"
+echo "$MOVE_OUT" | grep -q "changed=true"
+echo "$MOVE_OUT" | grep -q "widespread=false"
+
+RGB_OUT="$("$DIVE" cv-diff "$TMPDIR/c0.ppm" "$TMPDIR/c1.ppm" 1 1)"
+echo "rgb:  $RGB_OUT"
+echo "$RGB_OUT" | grep -q "changed=true"
+echo "$RGB_OUT" | grep -q "widespread=true"
+
+WIN_OUT="$("$DIVE" cv-diff "$TMPDIR/f0.pgm" "$TMPDIR/f1.pgm" 1 2)"
+echo "win:  $WIN_OUT"
+echo "$WIN_OUT" | grep -q "win_switch=true"
+
+echo "=== 4. Fast-path route & Untrusted<T> safety gate ==="
+OUT_DL="$("$DIVE" run "Can you open Downloads?")"
+echo "$OUT_DL"
+echo "$OUT_DL" | grep -q "\[qasida-route\] open_path:~/Downloads"
+
+OUT_YT="$("$DIVE" run "open youtube and play lo-fi")"
+echo "$OUT_YT"
+echo "$OUT_YT" | grep -q "\[planner:mock\] open_url:https://www.youtube.com"
+
+OUT_INJ="$("$DIVE" validate open_app "firefox; rm -rf /" || true)"
+echo "$OUT_INJ"
+echo "$OUT_INJ" | grep -q "DENY"
+echo "blocked injection: OK"
+
+OUT_SSH="$("$DIVE" validate open_path "~/.ssh/id_rsa" || true)"
+echo "$OUT_SSH"
+echo "$OUT_SSH" | grep -q "DENY"
+echo "blocked sensitive path: OK"
+
+OUT_SH="$("$DIVE" validate shell "ls -la" || true)"
+echo "$OUT_SH"
+echo "$OUT_SH" | grep -q "DENY"
+echo "blocked raw shell: OK"
+
+echo "=== 5. Streaming ~3-word steerer & LIFO agenda ==="
+"$DIVE" steer "open | open youtube and | open youtube and go to | open youtube and go to blood"
+"$DIVE" agenda-demo
+
+echo "=== 6. Trace JSONL ==="
+"$DIVE" trace 5
+
+echo "=== ALL HYBRID CHECKS PASSED ==="

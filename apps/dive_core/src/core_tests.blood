@@ -1,0 +1,48 @@
+namespace dive_core
+
+test "parse_route_line parses MATCH lines" {
+    let r = parse_route_line("MATCH\topen_path\t~/Downloads\t98\tlocal_folder")
+    assert r.matched
+    assert r.kind == "open_path"
+    assert r.target == "~/Downloads"
+    assert r.confidence == 98
+}
+
+test "parse_route_line parses LLM fallback lines" {
+    let r = parse_route_line("LLM\topen youtube and search rust")
+    assert !r.matched
+    assert r.kind == "llm"
+    assert r.target == "open youtube and search rust"
+}
+
+test "parse_verdict_line parses ALLOW and DENY" {
+    let ok = parse_verdict_line("ALLOW\topen_app\tfirefox\tallowlisted_app")
+    assert ok.allowed
+    assert ok.value == "firefox"
+
+    let bad = parse_verdict_line("DENY\topen_app\tapp_not_allowlisted")
+    assert !bad.allowed
+    assert bad.reason == "app_not_allowlisted"
+}
+
+test "parse_delta_line parses Qasida CV delta output" {
+    let d_opt = parse_delta_line("DELTA\tchanged=1\twidespread=0\twindow_switched=0\tglobal_mad_milli=15200\tedge_mad_milli=4100\tmax_tile_mad_milli=180000\tchanged_tiles=9\tdirty_mask=0x0000001c1c00\tbox=12,9,48,36\telapsed_us=1420")
+    let .Some(d) = d_opt else {
+        assert false
+        return
+    }
+    assert d.changed
+    assert !d.widespread
+    assert d.changed_tiles == 9
+    assert d.global_mad_milli == 15200
+    assert d.bbox == "12,9,48,36"
+    assert d.elapsed_us == 1420
+}
+
+test "word helpers count, split, and join" {
+    assert count_words("") == 0
+    assert count_words("  open   downloads now ") == 3
+    let ws = split_words("open youtube and go")
+    assert ws.len() == 4
+    assert join_words(ws.view_of(), 2) == "and go"
+}

@@ -1,0 +1,92 @@
+namespace dive_agent
+
+test "word steerer fires prepare then 3-word partials then finalize" {
+    let st = new_steerer(3)
+    let e0 = steerer_push_partial(mut st, "open")
+    assert e0.kind == "prepare"
+
+    let e1 = steerer_push_partial(mut st, "open youtube and")
+    assert e1.kind == "partial"
+    assert e1.revision == 1
+    assert e1.delta == "open youtube and"
+
+    let e2 = steerer_push_partial(mut st, "open youtube and go to")
+    assert e2.kind == "none"
+
+    let e3 = steerer_push_partial(mut st, "open youtube and go to blood")
+    assert e3.kind == "partial"
+    assert e3.revision == 2
+    assert e3.delta == "go to blood"
+
+    let fin = steerer_finalize(mut st, "open youtube and go to blood")
+    assert fin.kind == "finalize"
+    assert fin.revision == 3
+    assert fin.delta == ""
+}
+
+test "word steerer emits fast 2-word commands and immediate stop" {
+    let st = new_steerer(3)
+    let e1 = steerer_push_partial(mut st, "open downloads")
+    assert e1.kind == "partial"
+    assert e1.delta == "open downloads"
+
+    let e2 = steerer_push_partial(mut st, "Stop")
+    assert e2.kind == "stop"
+    assert e2.revision == 2
+}
+
+test "agenda handles nested interrupts, drop previous, and scratch resume" {
+    let ag = new_agenda()
+    let id1 = agenda_push(mut ag, "draw house", "")
+    let id2 = agenda_push(mut ag, "open calculator", "")
+    let id3 = agenda_push(mut ag, "volume up", "")
+    assert id1 == 1 && id2 == 2 && id3 == 3
+
+    let rem = agenda_drop_previous(mut ag)
+    let .Some(r) = rem else {
+        assert false
+        return
+    }
+    assert r.id == 2
+
+    let (dropped, resumed) = agenda_complete_or_scratch(mut ag)
+    let .Some(d) = dropped else {
+        assert false
+        return
+    }
+    let .Some(res) = resumed else {
+        assert false
+        return
+    }
+    assert d.id == 3
+    assert res.id == 1
+    assert res.state == "active"
+}
+
+test "pre-compaction triggers at turn 7 and rolls over at turn 10" {
+    let cfg = dive_core.DiveConfig {
+        qasida_bin: "build/qasida_core",
+        provider: "mock",
+        model: "gemini-helium-low",
+        api_base: "https://api.openai.com/v1",
+        dry_run: true,
+        consent_strict: true,
+        steer_stride: 3,
+        compact_at_turn: 7,
+        compact_window: 10,
+        settle_calm_frames: 2,
+        trace_path: "/tmp/dive_test_trace.jsonl",
+    }
+    let sess = new_session(cfg)
+    for i in 1..=6 {
+        let hit = maybe_precompact(mut sess, "step ${i}")
+        assert !hit
+    }
+    assert maybe_precompact(mut sess, "step 7")
+    assert sess.precompact_count == 1
+    assert !maybe_precompact(mut sess, "step 8")
+    assert !maybe_precompact(mut sess, "step 9")
+    assert maybe_precompact(mut sess, "step 10")
+    assert sess.turn_in_window == 0
+    assert sess.context_summary.starts_with("rolled#1")
+}
