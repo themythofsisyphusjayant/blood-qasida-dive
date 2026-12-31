@@ -18,6 +18,9 @@ pub struct DiveSession {
     pub precompact_count: u64
     pub auto_approve: bool
     pub verify_after_act: bool
+    // Slice 2: first action after a resume is checked against the
+    // resumed task's dispatched log and never replayed.
+    pub resume_guard: bool
 }
 
 pub fn new_session(cfg: dive_core.DiveConfig) -> DiveSession {
@@ -33,6 +36,7 @@ pub fn new_session(cfg: dive_core.DiveConfig) -> DiveSession {
         precompact_count: 0,
         auto_approve: false,
         verify_after_act: false,
+        resume_guard: false,
     }
 }
 
@@ -71,6 +75,48 @@ fn elapsed_us_since(t0_ns: u64) -> u64 needs { std.sys.Clock } {
     let now_ns = std.sys.Clock.now()
     if now_ns >= t0_ns { (now_ns - t0_ns) / 1000 } else { 0 }
 }
+
+// Slice 2 resume re-verification: re-grab frame + CV settle diff
+// before acting on a resumed task. Headless/dry-run says so plainly
+// instead of claiming the screen was checked.
+fn resume_reverify_warm(cfg: dive_core.DiveConfig, mut worker: dive_core.QasidaWorker) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if cfg.dry_run {
+        return " [resume-check=dry-run]"
+    }
+    let note = run_auto_settle_brief(cfg, mut worker)
+    if note.is_empty() {
+        return " [resume-check=unavailable-no-grab]"
+    }
+    " [resume-check=cv-settle${note}]"
+}
+
+fn resume_reverify_cold(cfg: dive_core.DiveConfig) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if cfg.dry_run {
+        return " [resume-check=dry-run]"
+    }
+    let worker = dive_core.worker_spawn(cfg.qasida_bin) catch {
+        std.sys.IoError { .. } => return " [resume-check=unavailable-no-worker]"
+    }
+    if !dive_core.worker_ping(mut worker) {
+        dive_core.worker_close(move worker)
+        return " [resume-check=unavailable-no-worker]"
+    }
+    let note = resume_reverify_warm(cfg, mut worker)
+    dive_core.worker_close(move worker)
+    note
+}
+
+// Slice 2 replay guard: true when this is the first action after a
+// resume and the resumed task already dispatched it. Clears the
+// guard either way: only the immediate next action is checked.
+fn replay_blocked(mut sess: DiveSession, action: str) -> bool {
+    if !sess.resume_guard {
+        return false
+    }
+    sess.resume_guard = false
+    agenda_was_dispatched(sess.agenda, action)
+}
+
 
 pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> StepOutput needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let t_route = std.sys.Clock.now()
@@ -119,14 +165,18 @@ pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> Ste
             }
             if route.target == "resume" {
                 sess.held = false
+                sess.resume_guard = true
                 let active = agenda_active(sess.agenda)
-                let msg = if active is .Some(t) { "resumed #${t.id}: ${t.goal}" } else { "resumed (agenda empty)" }
+                let check = resume_reverify_cold(sess.cfg)
+                let msg = if active is .Some(t) { "resumed #${t.id}: ${t.goal} dispatched=${t.dispatched.len()} not-replayed${check}" } else { "resumed (agenda empty)" }
                 return StepOutput { ok: true, source: "qasida-route", action: "resume", message: msg, compacted: false }
             }
             if route.target == "scratch_that" {
                 let (dropped, resumed) = agenda_complete_or_scratch(mut sess.agenda)
+                sess.resume_guard = true
+                let check = resume_reverify_cold(sess.cfg)
                 let msg = match (dropped, resumed) {
-                    (.Some(d), .Some(r)) => "scratched #${d.id} (${d.goal}); resumed #${r.id} (${r.goal})"
+                    (.Some(d), .Some(r)) => "scratched #${d.id} (${d.goal}); resumed #${r.id} (${r.goal}) dispatched=${r.dispatched.len()} not-replayed${check}"
                     (.Some(d), .None) => "scratched #${d.id} (${d.goal}); agenda empty"
                     _ => "nothing to scratch"
                 }
@@ -154,16 +204,42 @@ pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> Ste
             return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason}", compacted: false }
         }
 
+        let action_key = "${verdict.kind}:${verdict.value}"
+        if replay_blocked(mut sess, action_key) {
+            return StepOutput { ok: true, source: "agenda-resume", action: action_key, message: "already dispatched ${action_key} before interruption; not replaying after resume", compacted: false }
+        }
+        // Interrupt: a fast-path command while a task is active pauses
+        // it, runs, then resumes it with a screen re-check.
+        let interrupted = agenda_active(sess.agenda) is .Some(_)
+        if interrupted {
+            let _iid = agenda_push(mut sess.agenda, utterance, "interrupt")
+        }
         let t_tool = std.sys.Clock.now()
         let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
+        let resume_suffix = if res.ok {
+            let _rec = agenda_record_dispatch(mut sess.agenda, action_key)
+            if interrupted {
+                let (_done, resumed) = agenda_complete_or_scratch(mut sess.agenda)
+                sess.resume_guard = true
+                let check = resume_reverify_cold(sess.cfg)
+                if resumed is .Some(r) { "; resumed #${r.id} (${r.goal}) dispatched=${r.dispatched.len()} not-replayed${check}" } else { "" }
+            } else { "" }
+        } else { "" }
         let tool_us = elapsed_us_since(t_tool)
         let compacted = maybe_precompact(mut sess, "${verdict.kind}=${verdict.value}")
         append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "local-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: 0, ok: res.ok })
-        return StepOutput { ok: res.ok, source: "qasida-route", action: "${verdict.kind}:${verdict.value}", message: res.message, compacted: compacted }
+        return StepOutput { ok: res.ok, source: "qasida-route", action: "${verdict.kind}:${verdict.value}", message: "${res.message}${resume_suffix}", compacted: compacted }
     }
 
     // Multi-step or reasoning prompt -> push onto agenda & ask planner
-    let task_id = agenda_push(mut sess.agenda, route.target, "")
+    let task_id = if sess.resume_guard {
+        // Continuing the resumed task: keep its dispatched log.
+        sess.resume_guard = false
+        let active = agenda_active(sess.agenda)
+        if active is .Some(t) { t.id } else { agenda_push(mut sess.agenda, route.target, "") }
+    } else {
+        agenda_push(mut sess.agenda, route.target, "")
+    }
     let t_model = std.sys.Clock.now()
     let step = plan_next(sess.cfg, route.target, sess.context_summary)
     let model_us = elapsed_us_since(t_model)
@@ -191,8 +267,15 @@ pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> Ste
         return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason}", compacted: false }
     }
 
+    let action_key = "${verdict.kind}:${verdict.value}"
+    if agenda_was_dispatched(sess.agenda, action_key) {
+        return StepOutput { ok: true, source: "agenda-resume", action: action_key, message: "[task #${task_id}] already dispatched ${action_key}; not replaying", compacted: false }
+    }
     let t_tool = std.sys.Clock.now()
     let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
+    if res.ok {
+        let _rec = agenda_record_dispatch(mut sess.agenda, action_key)
+    }
     let tool_us = elapsed_us_since(t_tool)
     let compacted = maybe_precompact(mut sess, "plan:${verdict.kind}=${verdict.value}")
     append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "planner-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: model_us, ok: res.ok })
@@ -221,14 +304,18 @@ pub fn execute_utterance_warm(mut sess: DiveSession, mut worker: dive_core.Qasid
             }
             if route.target == "resume" {
                 sess.held = false
+                sess.resume_guard = true
                 let active = agenda_active(sess.agenda)
-                let msg = if active is .Some(t) { "resumed #${t.id}: ${t.goal}" } else { "resumed (agenda empty)" }
+                let check = resume_reverify_warm(sess.cfg, mut worker)
+                let msg = if active is .Some(t) { "resumed #${t.id}: ${t.goal} dispatched=${t.dispatched.len()} not-replayed${check}" } else { "resumed (agenda empty)" }
                 return StepOutput { ok: true, source: "qasida-warm", action: "resume", message: msg, compacted: false }
             }
             if route.target == "scratch_that" {
                 let (dropped, resumed) = agenda_complete_or_scratch(mut sess.agenda)
+                sess.resume_guard = true
+                let check = resume_reverify_warm(sess.cfg, mut worker)
                 let msg = match (dropped, resumed) {
-                    (.Some(d), .Some(r)) => "scratched #${d.id} (${d.goal}); resumed #${r.id} (${r.goal})"
+                    (.Some(d), .Some(r)) => "scratched #${d.id} (${d.goal}); resumed #${r.id} (${r.goal}) dispatched=${r.dispatched.len()} not-replayed${check}"
                     (.Some(d), .None) => "scratched #${d.id} (${d.goal}); agenda empty"
                     _ => "nothing to scratch"
                 }
@@ -254,8 +341,27 @@ pub fn execute_utterance_warm(mut sess: DiveSession, mut worker: dive_core.Qasid
             append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "consent-block", summary: consent.reason.clone(), qasida_us: qasida_us, tool_us: 0, model_us: 0, ok: false })
             return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason} [route=${route_us}us val=${val_us}us tool=0us]", compacted: false }
         }
+        let action_key = "${verdict.kind}:${verdict.value}"
+        if replay_blocked(mut sess, action_key) {
+            return StepOutput { ok: true, source: "agenda-resume", action: action_key, message: "already dispatched ${action_key} before interruption; not replaying after resume", compacted: false }
+        }
+        // Interrupt: a fast-path command while a task is active pauses
+        // it, runs, then resumes it with a screen re-check.
+        let interrupted = agenda_active(sess.agenda) is .Some(_)
+        if interrupted {
+            let _iid = agenda_push(mut sess.agenda, utterance, "interrupt")
+        }
         let t_tool = std.sys.Clock.now()
         let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
+        let resume_suffix = if res.ok {
+            let _rec = agenda_record_dispatch(mut sess.agenda, action_key)
+            if interrupted {
+                let (_done, resumed) = agenda_complete_or_scratch(mut sess.agenda)
+                sess.resume_guard = true
+                let check = resume_reverify_warm(sess.cfg, mut worker)
+                if resumed is .Some(r) { "; resumed #${r.id} (${r.goal}) dispatched=${r.dispatched.len()} not-replayed${check}" } else { "" }
+            } else { "" }
+        } else { "" }
         let tool_us = elapsed_us_since(t_tool)
         let settle_note = if sess.verify_after_act && !sess.cfg.dry_run && res.ok {
             run_auto_settle_brief(sess.cfg, mut worker)
@@ -264,11 +370,18 @@ pub fn execute_utterance_warm(mut sess: DiveSession, mut worker: dive_core.Qasid
         }
         let compacted = maybe_precompact(mut sess, "${verdict.kind}=${verdict.value}")
         append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "warm-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: 0, ok: res.ok })
-        return StepOutput { ok: res.ok, source: "qasida-warm", action: "${verdict.kind}:${verdict.value}", message: "${res.message} [route=${route_us}us val=${val_us}us tool=${tool_us}us qasida=${qasida_us}us]${settle_note}", compacted: compacted }
+        return StepOutput { ok: res.ok, source: "qasida-warm", action: "${verdict.kind}:${verdict.value}", message: "${res.message}${resume_suffix} [route=${route_us}us val=${val_us}us tool=${tool_us}us qasida=${qasida_us}us]${settle_note}", compacted: compacted }
     }
 
     // Fallback to planner for multi-step commands
-    let task_id = agenda_push(mut sess.agenda, route.target, "")
+    let task_id = if sess.resume_guard {
+        // Continuing the resumed task: keep its dispatched log.
+        sess.resume_guard = false
+        let active = agenda_active(sess.agenda)
+        if active is .Some(t) { t.id } else { agenda_push(mut sess.agenda, route.target, "") }
+    } else {
+        agenda_push(mut sess.agenda, route.target, "")
+    }
     let t_model = std.sys.Clock.now()
     let step = plan_next(sess.cfg, route.target, sess.context_summary)
     let model_us = elapsed_us_since(t_model)
@@ -289,8 +402,15 @@ pub fn execute_utterance_warm(mut sess: DiveSession, mut worker: dive_core.Qasid
     if !consent.allowed {
         return StepOutput { ok: false, source: "consent-gate", action: "${verdict.kind}:${verdict.value}", message: "BLOCKED (${consent.risk}): ${consent.reason}", compacted: false }
     }
+    let action_key = "${verdict.kind}:${verdict.value}"
+    if agenda_was_dispatched(sess.agenda, action_key) {
+        return StepOutput { ok: true, source: "agenda-resume", action: action_key, message: "[task #${task_id}] already dispatched ${action_key}; not replaying", compacted: false }
+    }
     let t_tool = std.sys.Clock.now()
     let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
+    if res.ok {
+        let _rec = agenda_record_dispatch(mut sess.agenda, action_key)
+    }
     let tool_us = elapsed_us_since(t_tool)
     let compacted = maybe_precompact(mut sess, "plan:${verdict.kind}=${verdict.value}")
     append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "warm-plan", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: model_us, ok: res.ok })

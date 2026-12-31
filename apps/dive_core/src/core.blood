@@ -150,6 +150,11 @@ pub struct AgendaTask {
     pub goal: str
     pub state: str
     pub notes: str
+    // Parity slice 2: actions already dispatched for this task, so a
+    // resume after interruption never replays them; resumes counts
+    // how many times this task came back from paused.
+    pub dispatched: Vec<str>
+    pub resumes: u64
 }
 
 pub struct SteerEvent {

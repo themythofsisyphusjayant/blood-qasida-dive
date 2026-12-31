@@ -224,4 +224,17 @@ if ! wmctrl -lG >/dev/null 2>&1; then
 fi
 echo "semantic waits: OK"
 
+echo "=== 14. agenda interrupt/resume (parity slice 2) ==="
+# Scripted two-task interruption via the warm REPL (dry-run): planner
+# task A, fast-path interrupt B, then repeat of an already-dispatched
+# action must not replay; scratch drops active and resumes check runs.
+AGENDA_OUT="$(printf 'open youtube and play lo-fi\nopen downloads\nopen youtube and play lo-fi\nscratch that\nquit\n' | "$DIVE" repl)"
+echo "$AGENDA_OUT"
+echo "$AGENDA_OUT" | grep -q "resumed #1"
+echo "$AGENDA_OUT" | grep -q "not-replayed"
+echo "$AGENDA_OUT" | grep -q "resume-check=dry-run"
+echo "$AGENDA_OUT" | grep -q "already dispatched"
+echo "$AGENDA_OUT" | grep -q "not replaying"
+echo "agenda interrupt/resume: OK"
+
 echo "=== ALL HYBRID CHECKS PASSED ==="

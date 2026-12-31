@@ -235,3 +235,28 @@ test "semantic wait alternatives match labels case-insensitively" {
     assert windows_contain_title(wins.view_of(), "done|uploading")
     assert !windows_contain_title(wins.view_of(), "Save|Retry")
 }
+
+test "agenda resume keeps dispatched log and never replays (slice 2)" {
+    let ag = new_agenda()
+    let _a = agenda_push(mut ag, "draw house", "")
+    assert agenda_record_dispatch(mut ag, "open_app:canvas")
+    assert agenda_record_dispatch(mut ag, "type:roof")
+    assert agenda_was_dispatched(ag, "open_app:canvas")
+    assert !agenda_was_dispatched(ag, "open_app:calculator")
+    // Interrupt with calculator, then complete it: house resumes with log.
+    let _b = agenda_push(mut ag, "open calculator", "interrupt")
+    assert !agenda_was_dispatched(ag, "open_app:canvas")
+    let (done, resumed) = agenda_complete_or_scratch(mut ag)
+    let .Some(r) = resumed else {
+        assert false
+        return
+    }
+    assert r.goal == "draw house"
+    assert r.resumes == 1
+    assert r.dispatched.len() == 2
+    assert agenda_was_dispatched(ag, "type:roof")
+    // Scratch drops the resumed task entirely.
+    let (dropped, none_left) = agenda_complete_or_scratch(mut ag)
+    assert dropped is .Some(_)
+    assert none_left is .None
+}

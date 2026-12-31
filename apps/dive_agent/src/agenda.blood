@@ -27,6 +27,8 @@ pub fn agenda_push(mut ag: TaskAgenda, goal: str, notes: str) -> u64 {
                 goal: top.goal,
                 state: "paused",
                 notes: top.notes,
+                dispatched: top.dispatched,
+                resumes: top.resumes,
             }
             let fallback = paused.clone()
             let _ = ag.stack.pop() catch {
@@ -42,6 +44,8 @@ pub fn agenda_push(mut ag: TaskAgenda, goal: str, notes: str) -> u64 {
         goal: goal.clone(),
         state: "active",
         notes: notes.clone(),
+        dispatched: [],
+        resumes: 0,
     })
     id
 }
@@ -73,6 +77,8 @@ pub fn agenda_complete_or_scratch(mut ag: TaskAgenda) -> (Option<dive_core.Agend
         goal: prev.goal,
         state: "active",
         notes: prev.notes,
+        dispatched: prev.dispatched,
+        resumes: prev.resumes + 1,
     }
     ag.stack.push(resumed.clone())
     (.Some(dropped), .Some(resumed))
@@ -96,6 +102,42 @@ pub fn agenda_drop_previous(mut ag: TaskAgenda) -> Option<dive_core.AgendaTask> 
     .Some(removed)
 }
 
+// Record an action dispatched for the active task (slice 2). Returns
+// false when the agenda is empty. Duplicates are kept: the log is the
+// history, agenda_was_dispatched is the replay check.
+pub fn agenda_record_dispatch(mut ag: TaskAgenda, action: str) -> bool {
+    let n = ag.stack.len()
+    if n == 0 {
+        return false
+    }
+    let top = ag.stack.pop() catch {
+        NotFound { .. } => return false
+    }
+    let log = top.dispatched
+    log.push(action.clone())
+    ag.stack.push(dive_core.AgendaTask {
+        id: top.id,
+        goal: top.goal,
+        state: top.state,
+        notes: top.notes,
+        dispatched: log,
+        resumes: top.resumes,
+    })
+    true
+}
+
+pub fn agenda_was_dispatched(ag: TaskAgenda, action: str) -> bool {
+    let active = agenda_active(ag)
+    if active is .Some(t) {
+        for done in t.dispatched {
+            if done == action {
+                return true
+            }
+        }
+    }
+    false
+}
+
 pub fn agenda_clear(mut ag: TaskAgenda) {
     ag.stack.clear()
 }
@@ -108,7 +150,7 @@ pub fn agenda_format(ag: TaskAgenda) -> str {
     }
     for i in 0..n {
         let t = ag.stack[i].clone()
-        lines.push("#${t.id} [${t.state}] ${t.goal}")
+        lines.push("#${t.id} [${t.state}] ${t.goal} dispatched=${t.dispatched.len()} resumes=${t.resumes}")
     }
     std.text.join(lines, "\n")
 }

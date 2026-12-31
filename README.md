@@ -225,6 +225,9 @@ dive_agent windows                       # X11 window tree (w1, w2, ...)
 dive_agent a11y 25                       # AT-SPI2 semantic UI elements (e1, e2, ...)
 dive_agent wait-for "Save|Retry"         # semantic wait: element label or window title, 0 LLM turns
 dive_agent wait-gone "Uploading" --timeout-ms 30000 --poll-ms 150
+# Agenda interrupt/resume: fast-path command mid-task pauses it, runs,
+# then resumes with frame+CV re-check; dispatched actions never replay.
+# In repl/voice: "scratch that" drops active, "resume" re-checks screen.
 dive_agent pointer                       # cursor (x, y) + active window title
 dive_agent glide 640 512 8               # smooth ease-out cursor motion
 dive_agent watch 6 50 2                  # warm MIT-SHM + Sobel CV settle loop
