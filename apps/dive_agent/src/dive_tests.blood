@@ -110,10 +110,10 @@ test "consent gate blocks high-risk live actions unless approved" {
     assert !type_live.allowed
 }
 
-test "provider presets resolve fast endpoints and local ollama without key" {
-    let base_cfg = dive_core.DiveConfig {
+fn test_cfg(prov: str) -> dive_core.DiveConfig {
+    dive_core.DiveConfig {
         qasida_bin: "build/qasida_core",
-        provider: "groq",
+        provider: prov.clone(),
         model: "gemini-helium-low",
         api_base: "https://api.openai.com/v1",
         dry_run: true,
@@ -124,16 +124,49 @@ test "provider presets resolve fast endpoints and local ollama without key" {
         settle_calm_frames: 2,
         trace_path: "/tmp/dive_test_trace.jsonl",
     }
-    let groq = resolve_provider_preset(base_cfg)
+}
+
+test "provider presets resolve fast endpoints and local ollama without key" {
+    let groq = resolve_provider_preset(test_cfg("groq"))
     assert groq.name == "groq"
     assert groq.needs_key
     assert groq.api_base.contains("groq.com")
 
-    let ollama_cfg = dive_core.DiveConfig { provider: "ollama", ..base_cfg }
-    let ollama = resolve_provider_preset(ollama_cfg)
+    let ollama = resolve_provider_preset(test_cfg("ollama"))
     assert ollama.name == "ollama"
     assert !ollama.needs_key
     assert ollama.api_base.contains("127.0.0.1:11434")
+
+    let gem = resolve_provider_preset(test_cfg("gemini"))
+    assert gem.name == "gemini"
+    assert gem.key_env == "GEMINI_API_KEY"
+    assert gem.api_base.contains("generativelanguage.googleapis.com")
+
+    let orouter = resolve_provider_preset(test_cfg("openrouter"))
+    assert orouter.name == "openrouter"
+    assert orouter.key_env == "OPENROUTER_API_KEY"
+    assert orouter.api_base.contains("openrouter.ai")
+
+    let nv = resolve_provider_preset(test_cfg("nvidia"))
+    assert nv.name == "nvidia"
+    assert nv.key_env == "NVIDIA_API_KEY"
+    assert nv.api_base.contains("integrate.api.nvidia.com")
+
+    let ds = resolve_provider_preset(test_cfg("deepseek"))
+    assert ds.name == "deepseek"
+    assert ds.api_base.contains("api.deepseek.com")
+
+    let lms = resolve_provider_preset(test_cfg("lmstudio"))
+    assert lms.name == "lmstudio"
+    assert !lms.needs_key
+
+    let xai = resolve_provider_preset(test_cfg("xai"))
+    assert xai.name == "xai"
+    assert xai.api_base.contains("api.x.ai")
+
+    let sb = resolve_provider_preset(test_cfg("sambanova"))
+    assert sb.name == "sambanova"
+    assert sb.api_base.contains("sambanova.ai")
 
     let act = parse_action_text("ACTION: window_op snap_left")
     assert act.kind == "window_op"
@@ -150,4 +183,28 @@ test "word steerer emits snap and focus immediately on 2 words" {
     let e2 = steerer_push_partial(mut st2, "focus editor")
     assert e2.kind == "partial"
     assert e2.delta == "focus editor"
+}
+
+test "tts recognizes quiet/shush barge-in and speak resume phrases" {
+    assert is_quiet_phrase("quiet")
+    assert is_quiet_phrase("Shush")
+    assert is_quiet_phrase("be quiet")
+    assert is_quiet_phrase("stop talking")
+    assert !is_quiet_phrase("open downloads")
+
+    assert is_speak_phrase("speak")
+    assert is_speak_phrase("unmute voice")
+    assert !is_speak_phrase("quiet")
+
+    let st = new_tts_state(true)
+    assert st.enabled && !st.muted
+}
+
+test "word steerer emits quiet and hold phrases safely" {
+    let st = new_steerer(3)
+    let e_hold = steerer_push_partial(mut st, "hold on")
+    assert e_hold.kind == "hold"
+
+    let e_stop = steerer_push_partial(mut st, "Abort")
+    assert e_stop.kind == "stop"
 }

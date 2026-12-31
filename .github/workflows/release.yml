@@ -1,0 +1,63 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Install system tools & GTK3/X11/AT-SPI2 headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang gcc pkg-config libgtk-3-dev libx11-dev libxext-dev libatspi2.0-dev dpkg-dev curl python3 python3-venv xdotool
+
+      - name: Install Blood 0.0.28 toolchain
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Install Qasida 3.0.1 toolchain
+        run: |
+          python3 -m venv "$HOME/.venv/qasida"
+          "$HOME/.venv/qasida/bin/pip" install --upgrade pip qasida==3.0.1
+          echo "$HOME/.venv/qasida/bin" >> "$GITHUB_PATH"
+
+      - name: Build, test, lint, and verify
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          qasida check qasida_core/main.fg --dump-capabilities --dump-effects
+          mkdir -p build dist
+          qasida build qasida_core/main.fg -o build/qasida_core
+          ./build/qasida_core selftest
+          blood check
+          blood test
+          blood lint
+          blood build dive_agent.main -o build/dive_agent
+          blood build dive_ui.main -o build/dive_ui
+          gcc -O2 -Wall native/dive_grab.c -o build/dive_grab -lX11 -lXext
+          gcc -O2 -Wall native/dive_a11y.c -o build/dive_a11y $(pkg-config --cflags --libs atspi-2 gobject-2.0 glib-2.0)
+          chmod +x scripts/verify.sh scripts/voice_stream.sh packaging/build-deb.sh packaging/dive-hotkey.sh
+          ./scripts/verify.sh
+          ./packaging/build-deb.sh "$VER"
+          tar -czf "dist/blood-qasida-dive-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" \
+            build/ scripts/ packaging/dive-hotkey.sh packaging/dive-notch.desktop docs/ README.md SETUP_GUIDE.md SECURITY_NOTE.md CONTRIBUTING.md LICENSE
+          (cd dist && sha256sum *.deb *.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3.1.1
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.deb
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt

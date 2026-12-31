@@ -31,6 +31,9 @@ fn notch_css() -> str {
 .stage-arrow { color: #52525b; font-size: 10px; }
 #dive-output, #dive-output text { background-image: none; background-color: #09090d; color: #e4e4e7; font-family: monospace; font-size: 11px; padding: 6px; }
 #dive-prov button { background-image: none; background-color: #18181f; color: #e4e4e7; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 2px 7px; font-size: 10.5px; }
+menu, popover, .popup { background-image: none; background-color: #111116; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; }
+menuitem { background-image: none; background-color: transparent; color: #f4f4f5; padding: 4px 10px; font-size: 11px; }
+menuitem:hover { background-color: #2563eb; color: #ffffff; }
 .dive-meta { color: #71717a; font-size: 10px; padding-top: 2px; }
 scrolledwindow { background-color: #09090d; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 10px; }"
 }

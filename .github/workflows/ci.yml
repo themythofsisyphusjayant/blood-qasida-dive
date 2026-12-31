@@ -59,9 +59,9 @@ jobs:
 
       - name: Build .deb package
         run: |
-          ./packaging/build-deb.sh 0.6.0
+          ./packaging/build-deb.sh 0.7.0
           tar -czf dist/blood-qasida-dive-linux-x86_64.tar.gz \
-            build/ scripts/ docs/ README.md SETUP_GUIDE.md SECURITY_NOTE.md CONTRIBUTING.md LICENSE
+            build/ scripts/ packaging/dive-hotkey.sh packaging/dive-notch.desktop docs/ README.md SETUP_GUIDE.md SECURITY_NOTE.md CONTRIBUTING.md LICENSE
 
       - name: Upload built artifacts
         uses: actions/upload-artifact@v7.0.2
@@ -69,5 +69,5 @@ jobs:
           name: blood-qasida-dive-linux-x86_64
           path: |
             build/
-            dist/blood-qasida-dive_0.6.0_amd64.deb
+            dist/blood-qasida-dive_0.7.0_amd64.deb
             dist/blood-qasida-dive-linux-x86_64.tar.gz

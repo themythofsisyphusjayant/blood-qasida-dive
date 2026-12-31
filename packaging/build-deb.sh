@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.6.0}"
+VERSION="${1:-0.7.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 PKG_NAME="blood-qasida-dive_${VERSION}_amd64"
 STAGE="$DIST/$PKG_NAME"
 
 rm -rf "$STAGE"
-mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/local/bin" "$STAGE/usr/local/share/blood-qasida-dive/scripts" "$STAGE/usr/share/doc/blood-qasida-dive"
+mkdir -p "$STAGE/DEBIAN" "$STAGE/usr/local/bin" "$STAGE/usr/share/applications" "$STAGE/usr/local/share/blood-qasida-dive/scripts" "$STAGE/usr/share/doc/blood-qasida-dive"
 
 install -m 0755 "$ROOT/build/qasida_core" "$STAGE/usr/local/bin/qasida_core"
 install -m 0755 "$ROOT/build/dive_agent" "$STAGE/usr/local/bin/dive_agent"
@@ -21,6 +21,8 @@ fi
 if [ -x "$ROOT/build/dive_a11y" ]; then
     install -m 0755 "$ROOT/build/dive_a11y" "$STAGE/usr/local/bin/dive_a11y"
 fi
+install -m 0755 "$ROOT/packaging/dive-hotkey.sh" "$STAGE/usr/local/bin/dive-hotkey"
+install -m 0644 "$ROOT/packaging/dive-notch.desktop" "$STAGE/usr/share/applications/blood-qasida-dive-notch.desktop"
 install -m 0755 "$ROOT/scripts/voice_stream.sh" "$STAGE/usr/local/share/blood-qasida-dive/scripts/voice_stream.sh"
 install -m 0644 "$ROOT/README.md" "$ROOT/SETUP_GUIDE.md" "$ROOT/SECURITY_NOTE.md" "$ROOT/LICENSE" "$STAGE/usr/share/doc/blood-qasida-dive/"
 

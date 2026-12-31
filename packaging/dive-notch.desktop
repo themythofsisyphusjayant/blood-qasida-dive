@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Dive Notch (Blood + Qasida)
+Comment=Toggle the voice-steerable Dynamic Notch computer-use agent HUD
+Exec=/usr/local/bin/dive-hotkey
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=ai;agent;voice;dive;automation;
+StartupNotify=false

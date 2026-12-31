@@ -20,7 +20,7 @@ fn join_args(args: [str], start: u64) -> str {
 }
 
 fn cmd_doctor(cfg: dive_core.DiveConfig) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    println_out("blood-qasida-dive doctor (v0.6.0)")
+    println_out("blood-qasida-dive doctor (v0.7.0)")
     println_out("  blood_layer : Blood 0.0.28 (dive_core + dive_agent + dive_ui)")
     let qver = dive_core.qasida_version(cfg.qasida_bin)
     println_out("  qasida_bin  : ${cfg.qasida_bin} (${qver})")
@@ -34,6 +34,9 @@ fn cmd_doctor(cfg: dive_core.DiveConfig) needs { std.sys.Env, std.sys.Fs, std.sy
     let a11y_bin = resolve_helper("DIVE_A11Y_BIN", "build/dive_a11y", "dive_a11y")
     let a11y_ok = (std.sys.Fs.exists(a11y_bin) catch { std.sys.IoError { .. } => false }) || which_ok(a11y_bin)
     println_out("  helper:dive_a11y : ${if a11y_ok { "${a11y_bin} (AT-SPI2 element tree)" } else { "missing (run make all)" }}")
+
+    let tts_be = detect_tts_backend()
+    println_out("  tts_backend : ${tts_be}")
 
     for tool in ["xdotool", "wmctrl", "xdg-open", "scrot", "ffmpeg", "wpctl", "pactl", "playerctl", "curl", "whisper-cli"] {
         let present = which_ok(tool)
@@ -80,7 +83,55 @@ fn cmd_steer(cfg: dive_core.DiveConfig, raw: str) needs { std.sys.Stdio } {
     println_out("FINAL   \"${last_text}\" -> ${fin.kind} rev=${fin.revision} delta=\"${fin.delta}\"")
 }
 
-priv fn cmd_steer_exec(cfg: dive_core.DiveConfig, raw: str, auto_approve: bool, verify: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+struct SteerExecOpts {
+    auto_approve: bool
+    verify: bool
+    from_stdin: bool
+    tts_enabled: bool
+}
+
+priv fn handle_steer_chunk(mut sess: DiveSession, mut worker: dive_core.QasidaWorker, mut st: WordSteerer, mut tts: TtsState, s: str, rev: u64) -> (str, u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    if is_quiet_phrase(s) {
+        tts.muted = true
+        tts_cancel_active()
+        println_out("TTS_MUTED \"${s}\" -> silenced spoken feedback")
+        return ("quiet", rev)
+    }
+    if is_speak_phrase(s) {
+        tts.muted = false
+        let st_msg = tts_say(tts, "Voice enabled")
+        println_out("TTS_ON \"${s}\" -> ${st_msg}")
+        return ("speak", rev)
+    }
+    let ev = steerer_push_partial(mut st, s)
+    if ev.kind == "prepare" {
+        println_out("STEER \"${s}\" -> prepare (holding lead-in, 0 LLM turns)")
+        return (ev.kind, rev)
+    }
+    if ev.kind == "stop" {
+        tts_cancel_active()
+        let out = execute_utterance_warm(mut sess, mut worker, "stop", rev)
+        println_out("BARGE-IN \"${s}\" -> [${out.source}] ${out.action}: ${out.message}")
+        return (ev.kind, rev + 1)
+    }
+    if ev.kind == "hold" {
+        let out = execute_utterance_warm(mut sess, mut worker, "hold", rev)
+        println_out("BARGE-IN \"${s}\" -> [${out.source}] ${out.action}: ${out.message}")
+        return (ev.kind, rev + 1)
+    }
+    if ev.kind == "partial" {
+        let out = execute_utterance_warm(mut sess, mut worker, s, rev)
+        println_out("PARTIAL rev=${ev.revision} \"${s}\" -> [${out.source}] ${out.action}: ${out.message}")
+        if tts.enabled && !tts.muted {
+            let _ = tts_say(tts, out.action)
+        }
+        return (ev.kind, rev + 1)
+    }
+    println_out("BUFFER  \"${s}\" -> waiting for stride (${sess.cfg.steer_stride} words)")
+    (ev.kind, rev)
+}
+
+priv fn cmd_steer_exec(cfg: dive_core.DiveConfig, raw: str, opts: SteerExecOpts) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let worker = dive_core.worker_spawn(cfg.qasida_bin) catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("steer-exec: failed to start persistent qasida_core serve worker")
@@ -93,40 +144,59 @@ priv fn cmd_steer_exec(cfg: dive_core.DiveConfig, raw: str, auto_approve: bool, 
         return
     }
     let sess = new_session(cfg)
-    sess.auto_approve = auto_approve
-    sess.verify_after_act = verify
+    sess.auto_approve = opts.auto_approve
+    sess.verify_after_act = opts.verify
     let st = new_steerer(cfg.steer_stride)
-    let segments = raw.split("|")
+    let tts = new_tts_state(opts.tts_enabled)
     let last_text = ""
     let last_kind = ""
     let rev: u64 = 1
-    for seg in segments {
-        let s = seg.trim()
-        if s.is_empty() {
-            continue
+
+    if opts.from_stdin {
+        let buf = std.bytes.Bytes.new()
+        loop {
+            buf.clear()
+            let n = std.sys.Stdio.read_in(mut buf) catch {
+                std.sys.IoError { .. } => 0
+            }
+            if n == 0 {
+                break
+            }
+            let chunk = buf.to_str() catch {
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("warn: non-UTF8 input ignored in steer-exec")
+                    ""
+                }
+            }
+            for line in chunk.lines() {
+                let s = line.trim()
+                if s.is_empty() || s == "quit" || s == "exit" {
+                    if s == "quit" || s == "exit" {
+                        dive_core.worker_close(move worker)
+                        return
+                    }
+                    continue
+                }
+                last_text = s.clone()
+                let (k, next_rev) = handle_steer_chunk(mut sess, mut worker, mut st, mut tts, s, rev)
+                last_kind = k
+                rev = next_rev
+            }
         }
-        last_text = s.clone()
-        let ev = steerer_push_partial(mut st, s)
-        last_kind = ev.kind.clone()
-        if ev.kind == "prepare" {
-            println_out("STEER \"${s}\" -> prepare (holding lead-in, 0 LLM turns)")
-        } else if ev.kind == "stop" {
-            let out = execute_utterance_warm(mut sess, mut worker, "stop", rev)
-            println_out("BARGE-IN \"${s}\" -> [${out.source}] ${out.action}: ${out.message}")
-            rev += 1
-        } else if ev.kind == "hold" {
-            let out = execute_utterance_warm(mut sess, mut worker, "hold", rev)
-            println_out("BARGE-IN \"${s}\" -> [${out.source}] ${out.action}: ${out.message}")
-            rev += 1
-        } else if ev.kind == "partial" {
-            let out = execute_utterance_warm(mut sess, mut worker, s, rev)
-            println_out("PARTIAL rev=${ev.revision} \"${s}\" -> [${out.source}] ${out.action}: ${out.message}")
-            rev += 1
-        } else {
-            println_out("BUFFER  \"${s}\" -> waiting for stride (${cfg.steer_stride} words)")
+    } else {
+        for seg in raw.split("|") {
+            let s = seg.trim()
+            if s.is_empty() {
+                continue
+            }
+            last_text = s.clone()
+            let (k, next_rev) = handle_steer_chunk(mut sess, mut worker, mut st, mut tts, s, rev)
+            last_kind = k
+            rev = next_rev
         }
     }
-    if last_kind != "stop" && last_kind != "hold" {
+
+    if !last_text.is_empty() && last_kind != "stop" && last_kind != "hold" && last_kind != "quiet" && last_kind != "speak" {
         let fin = steerer_finalize(mut st, last_text)
         if fin.kind == "finalize" && !fin.delta.is_empty() {
             let out = execute_utterance_warm(mut sess, mut worker, fin.full, rev)
@@ -294,9 +364,9 @@ priv fn cmd_repl(cfg: dive_core.DiveConfig, auto_approve: bool, framed: bool, ve
     sess.auto_approve = auto_approve
     sess.verify_after_act = verify
     if framed {
-        println_out("READY\t0.6.0")
+        println_out("READY\t0.7.0")
     } else {
-        println_out("blood-qasida-dive 0.6.0 REPL — warm QasidaWorker + MIT-SHM verify active (type 'quit' or EOF to exit)")
+        println_out("blood-qasida-dive 0.7.0 REPL — warm QasidaWorker + MIT-SHM verify active (type 'quit' or EOF to exit)")
     }
     let buf = std.bytes.Bytes.new()
     loop (rev: u64 = 1) {
@@ -365,11 +435,11 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     let cfg = dive_core.default_config()
 
     if args.len() == 0 {
-        println_out("blood-qasida-dive 0.6.0 — Hybrid Blood 0.0.28 + Qasida 3.0.1 Desktop Agent")
+        println_out("blood-qasida-dive 0.7.0 — Hybrid Blood 0.0.28 + Qasida 3.0.1 Desktop Agent")
         println_out("Usage:")
-        println_out("  dive_agent repl [--live] [--yes] [--verify] [--framed] [--provider mock|ollama|groq|cerebras|openrouter|openai|opencode|claude|codex]")
+        println_out("  dive_agent repl [--live] [--yes] [--verify] [--framed] [--provider <name>]")
         println_out("  dive_agent doctor")
-        println_out("  dive_agent providers")
+        println_out("  dive_agent providers   (18 presets: gemini, openrouter, nvidia, groq, cerebras, deepseek, ollama, lmstudio, ...)")
         println_out("  dive_agent watch [frames] [interval_ms] [calm_needed]")
         println_out("  dive_agent grab-bench [iters]")
         println_out("  dive_agent glide <x> <y> [steps]")
@@ -386,7 +456,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         println_out("  dive_agent cv-settle <calm_needed> <f0> <f1> [f2 ...]")
         println_out("  dive_agent run [--live] [--yes] [--provider <name>] <instruction...>")
         println_out("  dive_agent steer \"open | open youtube and | open youtube and go to blood\"")
-        println_out("  dive_agent steer-exec [--live] [--yes] [--verify] \"open | snap left | stop\"")
+        println_out("  dive_agent steer-exec [--stdin] [--tts] [--live] [--yes] [--verify] \"open | snap left | stop\"")
         println_out("  dive_agent agenda-demo")
         println_out("  dive_agent trace [limit]")
         println_out("  dive_agent version")
@@ -396,7 +466,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
     let cmd = args[0].clone()
     if cmd == "version" {
         let qver = dive_core.qasida_version(cfg.qasida_bin)
-        println_out("blood-qasida-dive 0.6.0 (Blood 0.0.28 + ${qver})")
+        println_out("blood-qasida-dive 0.7.0 (Blood 0.0.28 + ${qver})")
         return 0
     }
     if cmd == "repl" {
@@ -468,6 +538,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         let idx: u64 = 1
         let auto_approve = false
         let verify = false
+        let from_stdin = false
+        let tts_enabled = false
         while idx < args.len() {
             if args[idx] == "--live" {
                 cfg.dry_run = false
@@ -478,12 +550,23 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
             } else if args[idx] == "--verify" {
                 verify = true
                 idx += 1
+            } else if args[idx] == "--stdin" {
+                from_stdin = true
+                idx += 1
+            } else if args[idx] == "--tts" {
+                tts_enabled = true
+                idx += 1
             } else {
                 break
             }
         }
         let raw = join_args(args.view_of(), idx)
-        cmd_steer_exec(cfg, raw, auto_approve, verify)
+        cmd_steer_exec(cfg, raw, SteerExecOpts {
+            auto_approve: auto_approve,
+            verify: verify,
+            from_stdin: from_stdin,
+            tts_enabled: tts_enabled,
+        })
         return 0
     }
     if cmd == "doctor" {

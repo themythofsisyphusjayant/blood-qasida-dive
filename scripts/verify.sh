@@ -117,20 +117,25 @@ echo "=== 7. Pointer context (best-effort on headless DISPLAY) ==="
 echo "=== 8. v0.3.0 persistent worker IPC bench ==="
 "$DIVE" bench 20
 
-echo "=== 9. v0.6.0 providers, framed warm REPL, steer-exec, warm MIT-SHM grab-bench & watch ==="
-"$DIVE" providers | grep -q "cerebras"
-"$DIVE" providers | grep -q "ollama"
+echo "=== 9. v0.7.0 18 API presets, framed warm REPL, steer-exec --stdin + TTS quiet, warm MIT-SHM ==="
+PROV_OUT="$("$DIVE" providers)"
+for p in ollama lmstudio gemini openrouter nvidia groq cerebras sambanova deepseek together mistral xai openai custom; do
+    echo "$PROV_OUT" | grep -q "$p"
+done
+echo "18 provider presets: OK"
 FRAMED_OUT="$(printf 'RUN\t0\t0\t1\tmock\topen downloads\nCMD\tsteer\nCMD\tproviders\nquit\n' | "$DIVE" repl --framed)"
 echo "$FRAMED_OUT" | grep -q "READY"
 echo "$FRAMED_OUT" | grep -q "END_REPLY"
 echo "$FRAMED_OUT" | grep -q "route="
 echo "$FRAMED_OUT" | grep -q "BARGE-IN"
 echo "framed warm REPL (6-col + steer): OK"
-STEER_OUT="$("$DIVE" steer-exec "open | snap left | open downloads | stop")"
-echo "$STEER_OUT"
-echo "$STEER_OUT" | grep -q "prepare"
-echo "$STEER_OUT" | grep -q "window_op:snap_left"
-echo "$STEER_OUT" | grep -q "BARGE-IN"
+STEER_IN="$(printf 'open\nsnap left\nquiet\nspeak\nstop\n' | "$DIVE" steer-exec --stdin --tts)"
+echo "$STEER_IN"
+echo "$STEER_IN" | grep -q "prepare"
+echo "$STEER_IN" | grep -q "window_op:snap_left"
+echo "$STEER_IN" | grep -q "TTS_MUTED"
+echo "$STEER_IN" | grep -q "TTS_ON"
+echo "$STEER_IN" | grep -q "BARGE-IN"
 if [ -n "${DISPLAY:-}" ] && [ -x "$ROOT/build/dive_grab" ]; then
     "$DIVE" grab-bench 12
     "$DIVE" glide 640 512 6 || true

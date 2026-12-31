@@ -1,13 +1,13 @@
 namespace dive_agent
 
-// Multi-provider planner adapter with fast BYOK presets & thinking-stall guard:
-//   - "mock"       : deterministic offline planner for testing & local verification
-//   - "openai"     : OpenAI-compatible /chat/completions via curl + $DIVE_API_KEY
-//   - "groq"       : ultra-fast Groq LPU preset (llama-3.3-70b-versatile)
-//   - "cerebras"   : ultra-fast Cerebras wafer preset (llama3.1-8b)
-//   - "openrouter" : OpenRouter multi-model router (google/gemini-2.5-flash)
-//   - "ollama"     : local offline Ollama OpenAI-compat server (no API key needed)
-//   - "opencode" / "claude" / "codex" : local CLI planner adapters
+// Multi-provider planner adapter with fast BYOK presets, provider-specific env
+// key auto-discovery, local offline servers, CLI adapters, and thinking-stall guard.
+//
+// Supported providers:
+//   Offline / Local : mock, ollama, lmstudio
+//   Cloud APIs      : gemini, openrouter, nvidia, groq, cerebras, deepseek,
+//                     together, mistral, xai, sambanova, openai, custom (byok)
+//   Local CLIs      : opencode, claude, codex
 pub struct PlanStep {
     pub ok: bool
     pub kind: str
@@ -19,17 +19,61 @@ pub struct ProviderPreset {
     pub name: str
     pub api_base: str
     pub model: str
+    pub key_env: str
+    pub alt_key_env: str
     pub needs_key: bool
     pub max_time_secs: str
 }
 
+fn pick_model(cfg_model: str, fallback: str) -> str {
+    if cfg_model.is_empty() || cfg_model == "gemini-helium-low" {
+        return fallback.clone()
+    }
+    cfg_model.clone()
+}
+
 pub fn resolve_provider_preset(cfg: dive_core.DiveConfig) -> ProviderPreset {
     let p = std.text.ascii_lower_str(cfg.provider.trim())
+    if p == "gemini" || p == "google" {
+        return ProviderPreset {
+            name: "gemini",
+            api_base: "https://generativelanguage.googleapis.com/v1beta/openai",
+            model: pick_model(cfg.model, "gemini-2.5-flash"),
+            key_env: "GEMINI_API_KEY",
+            alt_key_env: "GOOGLE_API_KEY",
+            needs_key: true,
+            max_time_secs: "12",
+        }
+    }
+    if p == "openrouter" {
+        return ProviderPreset {
+            name: "openrouter",
+            api_base: "https://openrouter.ai/api/v1",
+            model: pick_model(cfg.model, "google/gemini-2.5-flash"),
+            key_env: "OPENROUTER_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
+            needs_key: true,
+            max_time_secs: "12",
+        }
+    }
+    if p == "nvidia" || p == "nim" {
+        return ProviderPreset {
+            name: "nvidia",
+            api_base: "https://integrate.api.nvidia.com/v1",
+            model: pick_model(cfg.model, "meta/llama-3.3-70b-instruct"),
+            key_env: "NVIDIA_API_KEY",
+            alt_key_env: "NGC_API_KEY",
+            needs_key: true,
+            max_time_secs: "12",
+        }
+    }
     if p == "groq" {
         return ProviderPreset {
             name: "groq",
             api_base: "https://api.groq.com/openai/v1",
-            model: if cfg.model == "gemini-helium-low" { "llama-3.3-70b-versatile" } else { cfg.model.clone() },
+            model: pick_model(cfg.model, "llama-3.3-70b-versatile"),
+            key_env: "GROQ_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
             needs_key: true,
             max_time_secs: "8",
         }
@@ -38,25 +82,97 @@ pub fn resolve_provider_preset(cfg: dive_core.DiveConfig) -> ProviderPreset {
         return ProviderPreset {
             name: "cerebras",
             api_base: "https://api.cerebras.ai/v1",
-            model: if cfg.model == "gemini-helium-low" { "llama3.1-8b" } else { cfg.model.clone() },
+            model: pick_model(cfg.model, "llama3.1-8b"),
+            key_env: "CEREBRAS_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
             needs_key: true,
             max_time_secs: "6",
         }
     }
-    if p == "openrouter" {
+    if p == "deepseek" {
         return ProviderPreset {
-            name: "openrouter",
-            api_base: "https://openrouter.ai/api/v1",
-            model: if cfg.model == "gemini-helium-low" { "google/gemini-2.5-flash" } else { cfg.model.clone() },
+            name: "deepseek",
+            api_base: "https://api.deepseek.com/v1",
+            model: pick_model(cfg.model, "deepseek-chat"),
+            key_env: "DEEPSEEK_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
+            needs_key: true,
+            max_time_secs: "15",
+        }
+    }
+    if p == "together" {
+        return ProviderPreset {
+            name: "together",
+            api_base: "https://api.together.xyz/v1",
+            model: pick_model(cfg.model, "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
+            key_env: "TOGETHER_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
             needs_key: true,
             max_time_secs: "12",
+        }
+    }
+    if p == "mistral" {
+        return ProviderPreset {
+            name: "mistral",
+            api_base: "https://api.mistral.ai/v1",
+            model: pick_model(cfg.model, "mistral-small-latest"),
+            key_env: "MISTRAL_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
+            needs_key: true,
+            max_time_secs: "12",
+        }
+    }
+    if p == "xai" || p == "grok" {
+        return ProviderPreset {
+            name: "xai",
+            api_base: "https://api.x.ai/v1",
+            model: pick_model(cfg.model, "grok-3-mini"),
+            key_env: "XAI_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
+            needs_key: true,
+            max_time_secs: "12",
+        }
+    }
+    if p == "sambanova" {
+        return ProviderPreset {
+            name: "sambanova",
+            api_base: "https://api.sambanova.ai/v1",
+            model: pick_model(cfg.model, "Meta-Llama-3.3-70B-Instruct"),
+            key_env: "SAMBANOVA_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
+            needs_key: true,
+            max_time_secs: "8",
         }
     }
     if p == "ollama" {
         return ProviderPreset {
             name: "ollama",
             api_base: "http://127.0.0.1:11434/v1",
-            model: if cfg.model == "gemini-helium-low" { "qwen2.5:7b" } else { cfg.model.clone() },
+            model: pick_model(cfg.model, "qwen2.5:7b"),
+            key_env: "OLLAMA_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
+            needs_key: false,
+            max_time_secs: "15",
+        }
+    }
+    if p == "lmstudio" {
+        return ProviderPreset {
+            name: "lmstudio",
+            api_base: "http://127.0.0.1:1234/v1",
+            model: pick_model(cfg.model, "local-model"),
+            key_env: "LMSTUDIO_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
+            needs_key: false,
+            max_time_secs: "15",
+        }
+    }
+    if p == "custom" || p == "byok" {
+        return ProviderPreset {
+            name: "custom",
+            api_base: cfg.api_base.clone(),
+            model: cfg.model.clone(),
+            key_env: "DIVE_API_KEY",
+            alt_key_env: "OPENAI_API_KEY",
             needs_key: false,
             max_time_secs: "15",
         }
@@ -64,16 +180,58 @@ pub fn resolve_provider_preset(cfg: dive_core.DiveConfig) -> ProviderPreset {
     ProviderPreset {
         name: "openai",
         api_base: cfg.api_base.clone(),
-        model: cfg.model.clone(),
+        model: pick_model(cfg.model, "gpt-4o-mini"),
+        key_env: "OPENAI_API_KEY",
+        alt_key_env: "DIVE_API_KEY",
         needs_key: true,
         max_time_secs: "12",
     }
 }
 
+fn env_is_set(name: str) -> bool needs { std.sys.Env } {
+    !(std.sys.Env.var(name) ?? "").is_empty()
+}
+
+fn key_flag(primary: str, alt: str) -> str needs { std.sys.Env } {
+    if env_is_set("DIVE_API_KEY") || env_is_set(primary) || env_is_set(alt) {
+        return "key:set"
+    }
+    "key:unset"
+}
+
+fn resolve_api_key(preset: ProviderPreset) -> str needs { std.sys.Env } {
+    let dive_k = std.sys.Env.var("DIVE_API_KEY") ?? ""
+    if !dive_k.is_empty() {
+        return dive_k
+    }
+    let pk = std.sys.Env.var(preset.key_env) ?? ""
+    if !pk.is_empty() {
+        return pk
+    }
+    std.sys.Env.var(preset.alt_key_env) ?? ""
+}
+
 pub fn format_provider_table() -> str needs { std.sys.Env } {
-    let key_set = !(std.sys.Env.var("DIVE_API_KEY") ?? "").is_empty()
-    let kstat = if key_set { "DIVE_API_KEY=set" } else { "DIVE_API_KEY=unset" }
-    "PROVIDERS (${kstat})\n  mock        offline deterministic planner (no key)\n  ollama      http://127.0.0.1:11434/v1  model=qwen2.5:7b  timeout=15s (local, no key)\n  cerebras    https://api.cerebras.ai/v1   model=llama3.1-8b  timeout=6s  (key)\n  groq        https://api.groq.com/openai/v1  model=llama-3.3-70b-versatile  timeout=8s (key)\n  openrouter  https://openrouter.ai/api/v1  model=google/gemini-2.5-flash  timeout=12s (key)\n  openai      https://api.openai.com/v1    model=$$DIVE_MODEL  timeout=12s (key)\n  opencode|claude|codex  local CLI agent adapters"
+    let lines: Vec<str> = [
+        "PROVIDERS (set DIVE_API_KEY or provider-specific env var; override base/model via DIVE_API_BASE / DIVE_MODEL)",
+        "  mock        offline deterministic planner (no key)",
+        "  ollama      http://127.0.0.1:11434/v1                       model=qwen2.5:7b                          15s  (local, no key)",
+        "  lmstudio    http://127.0.0.1:1234/v1                        model=local-model                         15s  (local, no key)",
+        "  gemini      generativelanguage.googleapis.com/v1beta/openai model=gemini-2.5-flash                    12s  GEMINI_API_KEY (${key_flag("GEMINI_API_KEY", "GOOGLE_API_KEY")})",
+        "  openrouter  https://openrouter.ai/api/v1                    model=google/gemini-2.5-flash             12s  OPENROUTER_API_KEY (${key_flag("OPENROUTER_API_KEY", "DIVE_API_KEY")})",
+        "  nvidia      https://integrate.api.nvidia.com/v1             model=meta/llama-3.3-70b-instruct         12s  NVIDIA_API_KEY (${key_flag("NVIDIA_API_KEY", "NGC_API_KEY")})",
+        "  groq        https://api.groq.com/openai/v1                  model=llama-3.3-70b-versatile              8s  GROQ_API_KEY (${key_flag("GROQ_API_KEY", "DIVE_API_KEY")})",
+        "  cerebras    https://api.cerebras.ai/v1                      model=llama3.1-8b                          6s  CEREBRAS_API_KEY (${key_flag("CEREBRAS_API_KEY", "DIVE_API_KEY")})",
+        "  sambanova   https://api.sambanova.ai/v1                     model=Meta-Llama-3.3-70B-Instruct          8s  SAMBANOVA_API_KEY (${key_flag("SAMBANOVA_API_KEY", "DIVE_API_KEY")})",
+        "  deepseek    https://api.deepseek.com/v1                     model=deepseek-chat                       15s  DEEPSEEK_API_KEY (${key_flag("DEEPSEEK_API_KEY", "DIVE_API_KEY")})",
+        "  together    https://api.together.xyz/v1                     model=meta-llama/Llama-3.3-70B-Instruct-Turbo 12s TOGETHER_API_KEY (${key_flag("TOGETHER_API_KEY", "DIVE_API_KEY")})",
+        "  mistral     https://api.mistral.ai/v1                       model=mistral-small-latest                12s  MISTRAL_API_KEY (${key_flag("MISTRAL_API_KEY", "DIVE_API_KEY")})",
+        "  xai         https://api.x.ai/v1                             model=grok-3-mini                         12s  XAI_API_KEY (${key_flag("XAI_API_KEY", "DIVE_API_KEY")})",
+        "  openai      https://api.openai.com/v1                       model=gpt-4o-mini                         12s  OPENAI_API_KEY (${key_flag("OPENAI_API_KEY", "DIVE_API_KEY")})",
+        "  custom      $$DIVE_API_BASE (any OpenAI-compatible URL)      model=$$DIVE_MODEL                         15s  DIVE_API_KEY (${key_flag("DIVE_API_KEY", "OPENAI_API_KEY")})",
+        "  opencode|claude|codex  local CLI agent adapters",
+    ]
+    std.text.join(lines, "\n")
 }
 
 fn mock_plan(goal: str) -> PlanStep {
@@ -107,7 +265,7 @@ fn mock_plan(goal: str) -> PlanStep {
             ok: true,
             kind: "open_app",
             value: "mousepad",
-            reply: "Ready to draw — batched actions would execute then send 96x54 MIT-SHM CV verify frame (mock planner).",
+            reply: "Ready to draw — batched actions execute then verify via warm 96x54 MIT-SHM CV frame (mock planner).",
         }
     }
     if g.contains("scroll") {
@@ -122,7 +280,7 @@ fn mock_plan(goal: str) -> PlanStep {
         ok: true,
         kind: "reply",
         value: "",
-        reply: "[mock:${g}] planner received task; select groq/cerebras/ollama/openai for live model planning.",
+        reply: "[mock:${g}] planner ready; pick gemini/openrouter/nvidia/groq/cerebras/deepseek/ollama/lmstudio/openai.",
     }
 }
 
@@ -142,13 +300,13 @@ pub fn parse_action_text(text: str) -> PlanStep {
 
 fn call_openai_byok(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
     let preset = resolve_provider_preset(cfg)
-    let key = std.sys.Env.var("DIVE_API_KEY") ?? ""
+    let key = resolve_api_key(preset)
     if preset.needs_key && key.is_empty() {
         return PlanStep {
             ok: false,
             kind: "error",
             value: "",
-            reply: "DIVE_API_KEY is not set for ${preset.name}; export it or use mock/ollama",
+            reply: "${preset.key_env} / DIVE_API_KEY is not set for ${preset.name}; export it or use mock/ollama/lmstudio",
         }
     }
     let url = "${preset.api_base}/chat/completions"
@@ -162,9 +320,13 @@ fn call_openai_byok(cfg: dive_core.DiveConfig, goal: str, context_summary: str) 
         "--max-time", preset.max_time_secs.clone(),
         "-H", "Content-Type: application/json",
     ]
-    if preset.needs_key {
+    if !key.is_empty() {
         req_args.push("-H")
         req_args.push("Authorization: Bearer ${key}")
+    }
+    if preset.name == "openrouter" {
+        req_args.push("-H")
+        req_args.push("X-Title: blood-qasida-dive")
     }
     req_args.push("-d")
     req_args.push(body)
@@ -226,12 +388,15 @@ fn call_cli_provider(provider: str, prompt: str) -> PlanStep needs { std.sys.Pro
 
 pub fn plan_next(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
     let p = std.text.ascii_lower_str(cfg.provider.trim())
-    if p == "openai" || p == "byok" || p == "groq" || p == "cerebras" || p == "openrouter" || p == "ollama" {
-        return call_openai_byok(cfg, goal, context_summary)
-    }
     if p == "opencode" || p == "claude" || p == "codex" {
         let prompt = build_prompt(goal, context_summary)
         return call_cli_provider(p, prompt)
+    }
+    if p == "openai" || p == "byok" || p == "custom" || p == "gemini" || p == "google"
+        || p == "openrouter" || p == "nvidia" || p == "nim" || p == "groq"
+        || p == "cerebras" || p == "deepseek" || p == "together" || p == "mistral"
+        || p == "xai" || p == "grok" || p == "sambanova" || p == "ollama" || p == "lmstudio" {
+        return call_openai_byok(cfg, goal, context_summary)
     }
     mock_plan(goal)
 }

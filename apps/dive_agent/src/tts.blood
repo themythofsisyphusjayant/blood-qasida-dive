@@ -1,0 +1,73 @@
+namespace dive_agent
+
+// Optional local spoken feedback adapter (safe argv only — never `sh -c`).
+// Supports instant voice barge-in silencing via "quiet" / "shush" / "be quiet"
+// inspired by BUA Dive's low-friction voice control and OpenAI/Muse voice mode.
+@derive(Copy)
+pub struct TtsState {
+    pub enabled: bool
+    pub muted: bool
+}
+
+pub fn new_tts_state(enabled: bool) -> TtsState {
+    TtsState { enabled: enabled, muted: false }
+}
+
+pub fn is_quiet_phrase(raw: str) -> bool {
+    let s = std.text.ascii_lower_str(raw.trim())
+    s == "quiet" || s == "shush" || s == "hush" || s == "silence"
+        || s == "be quiet" || s == "stop talking" || s == "shut up" || s == "mute voice"
+}
+
+pub fn is_speak_phrase(raw: str) -> bool {
+    let s = std.text.ascii_lower_str(raw.trim())
+    s == "speak" || s == "talk" || s == "unmute voice" || s == "resume voice"
+}
+
+pub fn detect_tts_backend() -> str needs { std.sys.Process } {
+    if which_ok("spd-say") {
+        return "spd-say"
+    }
+    if which_ok("espeak-ng") {
+        return "espeak-ng"
+    }
+    if which_ok("espeak") {
+        return "espeak"
+    }
+    if which_ok("piper") {
+        return "piper"
+    }
+    "none"
+}
+
+pub fn tts_cancel_active() needs { std.sys.Process } {
+    if which_ok("spd-say") {
+        let _ = run_argv("spd-say", ["-C"])
+    }
+}
+
+pub fn tts_say(st: TtsState, text: str) -> str needs { std.sys.Process } {
+    if !st.enabled {
+        return "tts:disabled"
+    }
+    if st.muted {
+        return "tts:muted"
+    }
+    let clean = text.trim()
+    if clean.is_empty() {
+        return "tts:empty"
+    }
+    if which_ok("spd-say") {
+        let (ok, _) = run_argv("spd-say", ["-w", clean.clone()])
+        return if ok { "tts:spd-say" } else { "tts:error" }
+    }
+    if which_ok("espeak-ng") {
+        let (ok, _) = run_argv("espeak-ng", [clean.clone()])
+        return if ok { "tts:espeak-ng" } else { "tts:error" }
+    }
+    if which_ok("espeak") {
+        let (ok, _) = run_argv("espeak", [clean.clone()])
+        return if ok { "tts:espeak" } else { "tts:error" }
+    }
+    "tts:unavailable"
+}
