@@ -172,4 +172,56 @@ echo "$VOICE_OUT" | grep -q "agent-ran: run --live open terminal"
 HOME="$VDIR/home" PATH="$VDIR/bin:$PATH" "$ROOT/scripts/voice_stream.sh" --doctor | grep -q "READY"
 echo "voice file->transcript->agent: OK"
 
+
+echo "=== 13. semantic waits (parity slice 1: AT-SPI labels + alternatives) ==="
+# Stub dive_a11y: "Retry" appears on its 3rd probe, "Uploading" vanishes
+# after 2 probes, anything else never appears. Real AT-SPI needs a desktop
+# session; the stub exercises Blood polling + Qasida gate end to end.
+WDIR="$TMPDIR/wait"; mkdir -p "$WDIR"
+cat > "$WDIR/dive_a11y" <<STUB
+#!/bin/sh
+# args: --find <target>
+target="\$2"
+count_file="$WDIR/count_\$(printf '%s' "\$target" | tr -c 'A-Za-z0-9' '_')"
+n=0; [ -f "\$count_file" ] && n=\$(cat "\$count_file")
+n=\$((n + 1)); printf '%s' "\$n" > "\$count_file"
+case "\$target" in
+  Retry)     [ "\$n" -ge 3 ] && { echo 'A11Y_FOUND role=push button name="Retry" rect=0,0,10,10'; exit 0; } ;;
+  Uploading) [ "\$n" -le 2 ] && { echo 'A11Y_FOUND role=label name="Uploading" rect=0,0,10,10'; exit 0; } ;;
+esac
+echo "A11Y_NOT_FOUND target=\"\$target\""
+exit 1
+STUB
+chmod +x "$WDIR/dive_a11y"
+
+WAIT_FOR_OUT="$(DIVE_A11Y_BIN="$WDIR/dive_a11y" "$DIVE" wait-for "Save|Retry" --timeout-ms 5000 --poll-ms 50)"
+echo "$WAIT_FOR_OUT"
+echo "$WAIT_FOR_OUT" | grep -q "WAIT_OK"
+echo "$WAIT_FOR_OUT" | grep -q 'matched="Retry"'
+echo "$WAIT_FOR_OUT" | grep -q "source=a11y"
+
+WAIT_GONE_OUT="$(DIVE_A11Y_BIN="$WDIR/dive_a11y" "$DIVE" wait-gone "Uploading" --timeout-ms 5000 --poll-ms 50)"
+echo "$WAIT_GONE_OUT"
+echo "$WAIT_GONE_OUT" | grep -q "WAIT_OK"
+echo "$WAIT_GONE_OUT" | grep -q "polls=3"
+
+WAIT_TO_OUT="$(DIVE_A11Y_BIN="$WDIR/dive_a11y" "$DIVE" wait-for "NeverAppears" --timeout-ms 300 --poll-ms 50 || true)"
+echo "$WAIT_TO_OUT"
+echo "$WAIT_TO_OUT" | grep -q "WAIT_TIMEOUT"
+
+WAIT_DENY_OUT="$("$DIVE" wait-for "Save" --timeout-ms 999999999 || true)"
+echo "$WAIT_DENY_OUT"
+echo "$WAIT_DENY_OUT" | grep -q "WAIT_DENIED"
+echo "$WAIT_DENY_OUT" | grep -q "gate=wait_timeout"
+
+# Blind wait-gone must not claim success when neither probe can answer.
+printf '#!/bin/sh\necho "A11Y_UNAVAILABLE (stub)"\nexit 3\n' > "$WDIR/dive_a11y_down"
+chmod +x "$WDIR/dive_a11y_down"
+if ! wmctrl -lG >/dev/null 2>&1; then
+    WAIT_BLIND_OUT="$(DIVE_A11Y_BIN="$WDIR/dive_a11y_down" "$DIVE" wait-gone "Uploading" --timeout-ms 300 --poll-ms 50 || true)"
+    echo "$WAIT_BLIND_OUT"
+    echo "$WAIT_BLIND_OUT" | grep -q "WAIT_UNAVAILABLE"
+fi
+echo "semantic waits: OK"
+
 echo "=== ALL HYBRID CHECKS PASSED ==="

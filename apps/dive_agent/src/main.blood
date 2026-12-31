@@ -506,8 +506,8 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         println_out("  dive_agent a11y-click <name_substr>")
         println_out("  dive_agent pointer")
         println_out("  dive_agent windows")
-        println_out("  dive_agent wait-for <title_substr> [max_polls]")
-        println_out("  dive_agent wait-gone <title_substr> [max_polls]")
+        println_out("  dive_agent wait-for <label[|label...]> [--timeout-ms N] [--poll-ms N]")
+        println_out("  dive_agent wait-gone <label[|label...]> [--timeout-ms N] [--poll-ms N]")
         println_out("  dive_agent bench [iters]")
         println_out("  dive_agent route <utterance...>")
         println_out("  dive_agent validate <kind> <value>")
@@ -737,26 +737,48 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         return 0
     }
     if cmd == "wait-for" || cmd == "wait-gone" {
-        if args.len() < 2 {
-            std.sys.Stdio.eprintln("usage: dive_agent ${cmd} <title_substr> [max_polls]")
+        // Semantic wait: AT-SPI element names + window titles, alternatives
+        // with `|`, zero LLM turns. Budget is Qasida-gated before polling.
+        let target_parts: Vec<str> = []
+        let timeout_ms: u64 = 5000
+        let poll_ms: u64 = 150
+        let i: u64 = 1
+        while i < args.len() {
+            let a = args[i].clone()
+            if (a == "--timeout-ms" || a == "--poll-ms") && i + 1 < args.len() {
+                let v = std.num.parse_u64(args[i + 1]) catch {
+                    std.Malformed { .. } => 0
+                    std.Overflow { .. } => 0
+                }
+                if a == "--timeout-ms" { timeout_ms = v } else { poll_ms = v }
+                i += 2
+            } else {
+                target_parts.push(a)
+                i += 1
+            }
+        }
+        let needle = std.text.join(target_parts, " ")
+        if needle.trim().is_empty() {
+            std.sys.Stdio.eprintln("usage: dive_agent ${cmd} <label[|label...]> [--timeout-ms N] [--poll-ms N]")
             return 2
         }
-        let needle = args[1].clone()
-        let polls: u64 = if args.len() >= 3 {
-            std.num.parse_u64(args[2]) catch {
-                std.Malformed { .. } => 20
-                std.Overflow { .. } => 20
+        for gate in [("wait_target", needle.clone()), ("wait_timeout", "${timeout_ms}"), ("wait_poll", "${poll_ms}")] {
+            let v = dive_core.qasida_validate(cfg.qasida_bin, gate.0, gate.1)
+            if !v.allowed {
+                println_out("WAIT_DENIED mode=${cmd} gate=${gate.0} reason=${v.reason}")
+                return 2
             }
-        } else {
-            20
         }
-        let want_gone = cmd == "wait-gone"
-        let (ok, steps) = semantic_wait_for(needle, want_gone, polls)
-        if ok {
-            println_out("WAIT_OK mode=${cmd} target=\"${needle}\" polls=${steps}")
+        let r = semantic_wait_for(needle, cmd == "wait-gone", timeout_ms, poll_ms)
+        if r.ok {
+            println_out("WAIT_OK mode=${cmd} target=\"${needle}\" matched=\"${r.matched}\" source=${r.source} polls=${r.polls} elapsed_ms=${r.elapsed_ms}${if r.a11y_unavailable { " a11y=unavailable" } else { "" }}")
             return 0
         }
-        println_out("WAIT_TIMEOUT mode=${cmd} target=\"${needle}\" polls=${steps}")
+        if r.unavailable {
+            println_out("WAIT_UNAVAILABLE mode=${cmd} target=\"${needle}\" polls=${r.polls} elapsed_ms=${r.elapsed_ms} (AT-SPI and wmctrl both unavailable)")
+            return 3
+        }
+        println_out("WAIT_TIMEOUT mode=${cmd} target=\"${needle}\" polls=${r.polls} elapsed_ms=${r.elapsed_ms}${if r.a11y_unavailable { " a11y=unavailable" } else { "" }}")
         return 1
     }
     if cmd == "bench" {

@@ -11,6 +11,11 @@ typedef struct {
     int clicked;
     int cx;
     int cy;
+    /* Semantic-wait probe (parity slice 1): find one named, showing element
+       of ANY role (labels/status/progress included, not just clickables). */
+    const char *find_target;
+    int found;
+    int budget; /* nodes left to visit; bounds one poll's cost */
 } WalkCtx;
 
 static gboolean is_interesting_role(AtspiRole role) {
@@ -47,8 +52,29 @@ static gboolean ci_contains(const char *hay, const char *needle) {
     return found;
 }
 
+/* A wait must not match a hidden/defunct element that merely still exists
+   in the tree. If the app reports no state set at all, accept the element:
+   some bridges leave states empty for plain labels. */
+static gboolean node_is_showing(AtspiAccessible *node) {
+    AtspiStateSet *states = atspi_accessible_get_state_set(node);
+    if (!states) return TRUE;
+    gboolean defunct = atspi_state_set_contains(states, ATSPI_STATE_DEFUNCT);
+    gboolean showing = atspi_state_set_contains(states, ATSPI_STATE_SHOWING);
+    gboolean visible = atspi_state_set_contains(states, ATSPI_STATE_VISIBLE);
+    gboolean empty = atspi_state_set_is_empty(states);
+    g_object_unref(states);
+    if (defunct) return FALSE;
+    return showing || visible || empty;
+}
+
 static void walk_node(AtspiAccessible *node, int depth, WalkCtx *ctx) {
-    if (!node || depth > 8 || ctx->count >= ctx->max_items || ctx->clicked) return;
+    if (!node || ctx->clicked || ctx->found) return;
+    if (ctx->find_target) {
+        if (depth > 14 || ctx->budget <= 0) return;
+        ctx->budget--;
+    } else if (depth > 8 || ctx->count >= ctx->max_items) {
+        return;
+    }
 
     GError *err = NULL;
     AtspiRole role = atspi_accessible_get_role(node, &err);
@@ -73,7 +99,20 @@ static void walk_node(AtspiAccessible *node, int depth, WalkCtx *ctx) {
         g_object_unref(comp);
     }
 
-    if (is_interesting_role(role) && name && name[0] && w > 0 && h > 0) {
+    if (ctx->find_target) {
+        if (name && name[0] && ci_contains(name, ctx->find_target)
+            && node_is_showing(node)) {
+            for (gchar *p = name; *p; p++) {
+                if (*p == '\n' || *p == '\r' || *p == '\t') *p = ' ';
+            }
+            printf("A11Y_FOUND role=%s name=\"%s\" rect=%d,%d,%d,%d\n",
+                   role_name ? role_name : "unknown", name, x, y, w, h);
+            ctx->found = 1;
+            g_free(name);
+            g_free(role_name);
+            return;
+        }
+    } else if (is_interesting_role(role) && name && name[0] && w > 0 && h > 0) {
         if (ctx->click_target) {
             if (ci_contains(name, ctx->click_target)) {
                 AtspiAction *act = atspi_accessible_get_action_iface(node);
@@ -117,9 +156,11 @@ static void walk_node(AtspiAccessible *node, int depth, WalkCtx *ctx) {
 
     gint n_children = atspi_accessible_get_child_count(node, &err);
     if (err || n_children <= 0) { g_clear_error(&err); return; }
-    if (n_children > 48) n_children = 48;
+    gint child_cap = ctx->find_target ? 128 : 48;
+    if (n_children > child_cap) n_children = child_cap;
 
-    for (gint i = 0; i < n_children && ctx->count < ctx->max_items && !ctx->clicked; i++) {
+    for (gint i = 0; i < n_children && !ctx->clicked && !ctx->found
+         && (ctx->find_target ? ctx->budget > 0 : ctx->count < ctx->max_items); i++) {
         AtspiAccessible *child = atspi_accessible_get_child_at_index(node, i, &err);
         if (err) { g_clear_error(&err); continue; }
         if (child) {
@@ -130,7 +171,7 @@ static void walk_node(AtspiAccessible *node, int depth, WalkCtx *ctx) {
 }
 
 int main(int argc, char **argv) {
-    WalkCtx ctx = { 0, 40, NULL, 0, 0, 0 };
+    WalkCtx ctx = { 0, 40, NULL, 0, 0, 0, NULL, 0, 4000 };
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--limit") == 0 && i + 1 < argc) {
@@ -138,23 +179,34 @@ int main(int argc, char **argv) {
             if (n > 0 && n <= 200) ctx.max_items = n;
         } else if (strcmp(argv[i], "--click") == 0 && i + 1 < argc) {
             ctx.click_target = argv[++i];
+        } else if (strcmp(argv[i], "--find") == 0 && i + 1 < argc) {
+            ctx.find_target = argv[++i];
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("dive_a11y — AT-SPI2 semantic UI element tree & action invoker\n");
             printf("Usage: dive_a11y [--limit N] | dive_a11y --click <name_substr>\n");
+            printf("       dive_a11y --find <name_substr>   (semantic-wait probe)\n");
+            printf("       exit 0 found / 1 not found / 3 unavailable; one line on stdout\n");
             return 0;
+        } else {
+            fprintf(stderr, "dive_a11y: unknown argument %s (try --help)\n", argv[i]);
+            return 2;
         }
+    }
+    if (ctx.find_target && !ctx.find_target[0]) {
+        fprintf(stderr, "dive_a11y: --find needs a non-empty name substring\n");
+        return 2;
     }
 
     int init_rc = atspi_init();
     if (init_rc != 0 && init_rc != 1) {
         printf("A11Y_UNAVAILABLE (atspi_init=%d; falling back to wmctrl window tree)\n", init_rc);
-        return 0;
+        return ctx.find_target ? 3 : 0;
     }
 
     AtspiAccessible *desktop = atspi_get_desktop(0);
     if (!desktop) {
         printf("A11Y_UNAVAILABLE (no AT-SPI2 desktop bus; falling back to wmctrl window tree)\n");
-        return 0;
+        return ctx.find_target ? 3 : 0;
     }
 
     GError *err = NULL;
@@ -162,11 +214,17 @@ int main(int argc, char **argv) {
     if (err || n_apps <= 0) {
         g_clear_error(&err);
         g_object_unref(desktop);
+        if (ctx.find_target) {
+            /* Bus answered, no apps: the element is genuinely absent. */
+            printf("A11Y_NOT_FOUND target=\"%s\"\n", ctx.find_target);
+            return 1;
+        }
         printf("A11Y_EMPTY (0 accessible apps registered on current session)\n");
         return 0;
     }
 
-    for (gint i = 0; i < n_apps && ctx.count < ctx.max_items && !ctx.clicked; i++) {
+    for (gint i = 0; i < n_apps && !ctx.clicked && !ctx.found
+         && (ctx.find_target ? ctx.budget > 0 : ctx.count < ctx.max_items); i++) {
         AtspiAccessible *app = atspi_accessible_get_child_at_index(desktop, i, &err);
         if (err) { g_clear_error(&err); continue; }
         if (app) {
@@ -176,6 +234,11 @@ int main(int argc, char **argv) {
     }
     g_object_unref(desktop);
 
+    if (ctx.find_target) {
+        if (ctx.found) return 0;
+        printf("A11Y_NOT_FOUND target=\"%s\"\n", ctx.find_target);
+        return 1;
+    }
     if (ctx.click_target && !ctx.clicked) {
         printf("A11Y_NOT_FOUND target=\"%s\"\n", ctx.click_target);
         return 1;

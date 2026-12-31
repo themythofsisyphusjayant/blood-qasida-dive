@@ -223,6 +223,8 @@ printf 'open\nsnap left\nquiet\nspeak\nstop\n' | dive_agent steer-exec --stdin -
 # Live desktop inspection & pointer control
 dive_agent windows                       # X11 window tree (w1, w2, ...)
 dive_agent a11y 25                       # AT-SPI2 semantic UI elements (e1, e2, ...)
+dive_agent wait-for "Save|Retry"         # semantic wait: element label or window title, 0 LLM turns
+dive_agent wait-gone "Uploading" --timeout-ms 30000 --poll-ms 150
 dive_agent pointer                       # cursor (x, y) + active window title
 dive_agent glide 640 512 8               # smooth ease-out cursor motion
 dive_agent watch 6 50 2                  # warm MIT-SHM + Sobel CV settle loop
@@ -321,7 +323,7 @@ dive_agent run --live "open terminal"
 | **Local intent routing + safety check** | **`42–176 µs`** warm IPC (**0 LLM tokens**) | Hundreds of ms to multiple seconds per cloud turn |
 | **Visual change/settle check (96×54 Sobel)** | **`368–395 µs`** locally (**0 VLM tokens**) + `--verify` auto-settle | Often sends repeated screenshots to cloud VLMs |
 | **Streaming voice stdin + TTS silence** | **`steer-exec --stdin --tts`** (`quiet`/`shush` + instant `stop`) | Wait-for-silence cloud transcription round-trips |
-| **Semantic UI grounding** | **`wmctrl` windows + AT-SPI2 `dive_a11y` (`e1..eN`)** | Screenshot-only coordinate guessing on many tools |
+| **Semantic UI grounding** | **`wmctrl` windows + AT-SPI2 `dive_a11y` (`e1..eN`) + semantic `wait-for`/`wait-gone` (`Save|Retry`, Qasida-gated budget)** | Screenshot-only coordinate guessing on many tools |
 | **Taint / action safety model** | **Qasida `Untrusted<T>` + `endorse(...)`** + Blood **`ConsentPolicy`** (`--yes`) | Typically prompt-only or ad-hoc regex guards |
 | **API & local provider freedom** | **20 presets** (Gemini, OpenRouter, NVIDIA, Fireworks, Perplexity, DeepSeek, Groq, Cerebras, Ollama…) | Single vendor lock-in |
 

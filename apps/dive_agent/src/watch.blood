@@ -229,3 +229,22 @@ pub fn run_a11y_click(target: str) -> (bool, str) needs { std.sys.Env, std.sys.F
     let bin = resolve_helper("DIVE_A11Y_BIN", "build/dive_a11y", "dive_a11y")
     run_argv(bin, ["--click", target.clone()])
 }
+
+// One semantic-wait probe of the AT-SPI tree. Returns ("found"|"not_found"|
+// "unavailable", detail). "unavailable" (no bus / helper missing) is kept
+// distinct from "not_found" so a wait-gone never claims success just
+// because the accessibility bus is down.
+pub fn run_a11y_find(target: str) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let bin = resolve_helper("DIVE_A11Y_BIN", "build/dive_a11y", "dive_a11y")
+    let (ok, out) = run_argv(bin, ["--find", target.clone()])
+    if out.starts_with("A11Y_FOUND") {
+        return ("found", out)
+    }
+    if out.starts_with("A11Y_NOT_FOUND") || out.starts_with("A11Y_EMPTY") {
+        return ("not_found", out)
+    }
+    if ok && out.is_empty() {
+        return ("unavailable", "dive_a11y returned empty output")
+    }
+    ("unavailable", out)
+}

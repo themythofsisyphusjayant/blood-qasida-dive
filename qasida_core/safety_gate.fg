@@ -202,6 +202,66 @@ fn is_valid_window_op(v: str) -> bool {
         || v == "focus:chromium";
 }
 
+// Semantic waits (parity slice 1): the target is one label or `A|B|C`
+// alternatives, matched case-insensitively against AT-SPI element names and
+// window titles. `|` is the alternative separator here, never shell syntax —
+// the value only ever travels as a single argv element to dive_a11y/wmctrl.
+fn is_valid_wait_target(v: str) -> bool {
+    if len(v) == 0 || len(v) > 256 {
+        return false;
+    }
+    if has_substring(v, "\n") || has_substring(v, "\r") || has_substring(v, "\t") {
+        return false;
+    }
+    let parts: [str] = split(v, "|");
+    if len(parts) == 0 || len(parts) > 8 {
+        return false;
+    }
+    let mut i: int = 0;
+    while i < len(parts) {
+        // Reject empty alternatives ("Save||Retry", "|Save", "Save|") and
+        // whitespace-only ones; Blood trims each alternative before matching.
+        let mut has_visible: bool = false;
+        let mut j: int = 0;
+        while j < len(parts[i]) {
+            if substr(parts[i], j, 1) != " " {
+                has_visible = true;
+            }
+            j = j + 1;
+        }
+        if !has_visible || len(parts[i]) > 96 {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn is_digits_in_range(v: str, lo: int, hi: int) -> bool {
+    if len(v) == 0 || len(v) > 9 {
+        return false;
+    }
+    let mut i: int = 0;
+    while i < len(v) {
+        let ch: str = substr(v, i, 1);
+        if ch < "0" || ch > "9" { return false; }
+        i = i + 1;
+    }
+    let n: int = parse_int(v);
+    return n >= lo && n <= hi;
+}
+
+// A wait may block the agent loop, so its budget is gated: 100 ms..120 s.
+fn is_valid_wait_timeout(v: str) -> bool {
+    return is_digits_in_range(v, 100, 120000);
+}
+
+// Poll interval: fast enough to catch a label vanishing, slow enough not to
+// hammer the AT-SPI bus.
+fn is_valid_wait_poll(v: str) -> bool {
+    return is_digits_in_range(v, 25, 5000);
+}
+
 fn validate_action(kind: str, raw_value: str) -> SafetyVerdict {
     // Wrap external/model value in Untrusted<str> before any endorsement
     let tainted: Untrusted<str> = untrusted(raw_value, "agent_input");
@@ -296,6 +356,27 @@ fn validate_action(kind: str, raw_value: str) -> SafetyVerdict {
             return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "allowlisted_window_op" };
         }
         return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "window_op_not_allowlisted" };
+    }
+    if kind == "wait_target" {
+        if is_valid_wait_target(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_wait_target);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_wait_target" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_wait_target" };
+    }
+    if kind == "wait_timeout" {
+        if is_valid_wait_timeout(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_wait_timeout);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_wait_timeout_ms" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "wait_timeout_out_of_range" };
+    }
+    if kind == "wait_poll" {
+        if is_valid_wait_poll(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_wait_poll);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_wait_poll_ms" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "wait_poll_out_of_range" };
     }
     // Raw shell execution is always denied by default in the Qasida safety gate
     return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "denied_action_kind" };

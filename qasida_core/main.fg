@@ -228,7 +228,26 @@ fn run_selftest() -> int {
     let v_wop_bad: SafetyVerdict = validate_action("window_op", "destroy_all");
     assert(!v_wop_bad.allowed, "unknown window_op must be denied");
 
-    println("SELFTEST\tOK\tchecks=22");
+    // 7. Semantic-wait gate (parity slice 1): alternatives + bounded budget
+    let v_wait_ok: SafetyVerdict = validate_action("wait_target", "Save|Retry");
+    assert(v_wait_ok.allowed, "wait alternatives must be endorsed");
+
+    let v_wait_empty_alt: SafetyVerdict = validate_action("wait_target", "Save||Retry");
+    assert(!v_wait_empty_alt.allowed, "empty wait alternative must be denied");
+
+    let v_timeout_ok: SafetyVerdict = validate_action("wait_timeout", "10000");
+    assert(v_timeout_ok.allowed, "10s wait timeout must be endorsed");
+
+    let v_timeout_huge: SafetyVerdict = validate_action("wait_timeout", "999999999");
+    assert(!v_timeout_huge.allowed, "unbounded wait timeout must be denied");
+
+    let v_poll_ok: SafetyVerdict = validate_action("wait_poll", "150");
+    assert(v_poll_ok.allowed, "150ms wait poll must be endorsed");
+
+    let v_poll_hot: SafetyVerdict = validate_action("wait_poll", "1");
+    assert(!v_poll_hot.allowed, "1ms wait poll must be denied");
+
+    println("SELFTEST\tOK\tchecks=28");
     return 0;
 }
 

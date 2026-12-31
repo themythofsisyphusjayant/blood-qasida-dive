@@ -15,7 +15,9 @@ fn run_argv(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process
         (true, out.stdout.trim())
     } catch {
         std.sys.IoError { .. } => (false, "io_error: ${program}")
-        std.sys.Nonzero { .. } => (false, "nonzero_exit: ${program}")
+        // Keep stdout: helpers like dive_a11y --find encode the answer
+        // (A11Y_NOT_FOUND / A11Y_UNAVAILABLE) there with a nonzero exit.
+        std.sys.Nonzero { output } => (false, if output.stdout.trim().is_empty() { "nonzero_exit: ${program}" } else { output.stdout.trim() })
     }
 }
 

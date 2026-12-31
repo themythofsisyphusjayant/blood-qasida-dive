@@ -12,10 +12,20 @@ pub struct UiWindow {
 }
 
 pub fn list_windows() -> Vec<UiWindow> needs { std.sys.Process } {
+    let (_, wins) = probe_windows()
+    wins
+}
+
+// (available, windows): available=false means wmctrl itself failed
+// (headless / no DISPLAY), which a wait-gone must not read as "gone".
+pub fn probe_windows() -> (bool, Vec<UiWindow>) needs { std.sys.Process } {
     let out: Vec<UiWindow> = []
     let (ok, raw) = run_argv("wmctrl", ["-lG"])
-    if !ok || raw.is_empty() {
-        return out
+    if !ok {
+        return (false, out)
+    }
+    if raw.is_empty() {
+        return (true, out)
     }
     let idx: u64 = 1
     for line in raw.lines() {
@@ -39,7 +49,7 @@ pub fn list_windows() -> Vec<UiWindow> needs { std.sys.Process } {
             idx += 1
         }
     }
-    out
+    (true, out)
 }
 
 pub fn format_ui_tree(wins: [UiWindow]) -> str {
@@ -54,29 +64,103 @@ pub fn format_ui_tree(wins: [UiWindow]) -> str {
     std.text.join(lines, "\n")
 }
 
-pub fn windows_contain_title(wins: [UiWindow], needle: str) -> bool {
-    let target = std.text.ascii_lower_str(needle.trim())
-    if target.is_empty() {
-        return false
-    }
-    for i in 0..wins.len() {
-        let t = std.text.ascii_lower_str(wins[i].title)
-        if t.contains(target) {
-            return true
+// `Save|Retry` alternatives, trimmed, empties dropped (Qasida gate rejects
+// empty alternatives before a wait starts; this stays total for unit tests).
+pub fn wait_alternatives(needle: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in needle.split("|") {
+        let t = part.trim()
+        if !t.is_empty() {
+            out.push(t.clone())
         }
     }
-    false
+    out
 }
 
-pub fn semantic_wait_for(needle: str, want_gone: bool, max_polls: u64) -> (bool, u64) needs { std.sys.Clock, std.sys.Process } {
-    let polls = if max_polls == 0 { 20 } else { max_polls }
-    for step in 1..=polls {
-        let wins = list_windows()
-        let found = windows_contain_title(wins.view_of(), needle)
-        if (want_gone && !found) || (!want_gone && found) {
-            return (true, step)
+// Which alternative matches `text` (case-insensitive substring), or "".
+pub fn wait_match_in(text: str, needle: str) -> str {
+    let hay = std.text.ascii_lower_str(text)
+    for alt in wait_alternatives(needle) {
+        if hay.contains(std.text.ascii_lower_str(alt)) {
+            return alt.clone()
         }
-        std.sys.Clock.sleep(std.time.millis(150))
     }
-    (false, polls)
+    ""
+}
+
+priv fn windows_contain_title(wins: [UiWindow], needle: str) -> bool {
+    windows_match_title(wins, needle) != ""
+}
+
+pub fn windows_match_title(wins: [UiWindow], needle: str) -> str {
+    for i in 0..wins.len() {
+        let m = wait_match_in(wins[i].title, needle)
+        if !m.is_empty() {
+            return m
+        }
+    }
+    ""
+}
+
+pub struct WaitResult {
+    pub ok: bool
+    pub unavailable: bool
+    pub polls: u64
+    pub matched: str
+    pub source: str
+    pub a11y_unavailable: bool
+    pub elapsed_ms: u64
+}
+
+// Semantic wait (parity slice 1): poll AT-SPI element names (any role,
+// labels included, via dive_a11y --find) and window titles until an
+// alternative appears (wait-for) or every alternative is gone (wait-gone).
+// Zero LLM turns; the caller gates timeout/poll through Qasida first.
+// wait-gone only succeeds on a probe that actually answered: if both the
+// AT-SPI bus and wmctrl are unavailable it reports unavailable, never ok.
+pub fn semantic_wait_for(needle: str, want_gone: bool, timeout_ms: u64, poll_ms: u64) -> WaitResult needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let t0 = std.sys.Clock.now()
+    let budget_ms = if timeout_ms == 0 { 5000 } else { timeout_ms }
+    let step_ms = if poll_ms == 0 { 150 } else { poll_ms }
+    let alts = wait_alternatives(needle)
+    let polls: u64 = 0
+    let a11y_down = false
+    while true {
+        polls += 1
+        let (win_ok, wins) = probe_windows()
+        let win_match = windows_match_title(wins.view_of(), needle)
+        let a11y_match = ""
+        let a11y_answered = false
+        for alt in alts.view_of() {
+            let (state, _) = run_a11y_find(alt)
+            if state == "found" {
+                a11y_match = alt.clone()
+                a11y_answered = true
+                break
+            }
+            if state == "not_found" {
+                a11y_answered = true
+            }
+        }
+        if !a11y_answered {
+            a11y_down = true
+        }
+        let matched = if !a11y_match.is_empty() { a11y_match } else { win_match.clone() }
+        let source = if !a11y_match.is_empty() { "a11y" } else { "window" }
+        let elapsed_ms = elapsed_us_since(t0) / 1000
+        if !want_gone && !matched.is_empty() {
+            return WaitResult { ok: true, unavailable: false, polls: polls, matched: matched, source: source, a11y_unavailable: a11y_down, elapsed_ms: elapsed_ms }
+        }
+        if want_gone && matched.is_empty() && (a11y_answered || win_ok) {
+            return WaitResult { ok: true, unavailable: false, polls: polls, matched: "", source: if a11y_answered { "a11y" } else { "window" }, a11y_unavailable: a11y_down, elapsed_ms: elapsed_ms }
+        }
+        if elapsed_ms >= budget_ms {
+            let blind = !a11y_answered && !win_ok
+            return WaitResult { ok: false, unavailable: blind, polls: polls, matched: matched, source: source, a11y_unavailable: a11y_down, elapsed_ms: elapsed_ms }
+        }
+        let remaining = budget_ms - elapsed_ms
+        let nap = if step_ms < remaining { step_ms } else { remaining }
+        std.sys.Clock.sleep(std.time.millis(nap.to_i64()))
+    }
+    WaitResult { ok: false, unavailable: true, polls: polls, matched: "", source: "none", a11y_unavailable: a11y_down, elapsed_ms: 0 }
 }

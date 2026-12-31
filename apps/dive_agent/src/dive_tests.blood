@@ -216,3 +216,22 @@ test "word steerer emits quiet and hold phrases safely" {
     let e_stop = steerer_push_partial(mut st, "Abort")
     assert e_stop.kind == "stop"
 }
+
+test "semantic wait alternatives match labels case-insensitively" {
+    let alts = wait_alternatives("Save| Retry |")
+    assert alts.len() == 2
+    assert alts[0] == "Save"
+    assert alts[1] == "Retry"
+
+    assert wait_match_in("Uploading photo...", "uploading") == "uploading"
+    assert wait_match_in("Retry upload", "Save|Retry") == "Retry"
+    assert wait_match_in("Done", "Save|Retry") == ""
+    assert wait_match_in("Save", "") == ""
+
+    let wins: Vec<UiWindow> = [
+        UiWindow { short_id: "w1", xid: "0x1", workspace: "0", geometry: "0,0 100x100", title: "Files — Uploading" },
+        UiWindow { short_id: "w2", xid: "0x2", workspace: "0", geometry: "0,0 100x100", title: "Editor" },
+    ]
+    assert windows_contain_title(wins.view_of(), "done|uploading")
+    assert !windows_contain_title(wins.view_of(), "Save|Retry")
+}
