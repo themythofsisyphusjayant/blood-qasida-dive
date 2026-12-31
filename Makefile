@@ -1,7 +1,7 @@
 BLOOD  ?= blood
 QASIDA ?= qasida
 BUILD  := build
-VER    := 0.8.0
+VER    := 0.9.0
 
 .PHONY: all check test lint build-qasida build-blood build-ui build-helpers deb verify clean
 

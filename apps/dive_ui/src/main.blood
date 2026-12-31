@@ -71,14 +71,7 @@ fn find_agent_bin() -> str needs { std.sys.Env, std.sys.Fs } {
     if !from_env.is_empty() {
         return from_env
     }
-    let local = "build/dive_agent"
-    let exists = std.sys.Fs.exists(local) catch {
-        std.sys.IoError { .. } => false
-    }
-    if exists {
-        return local
-    }
-    "dive_agent"
+    dive_core.resolve_helper_bin("dive_agent")
 }
 
 fn read_doctor_banner(agent_bin: str) -> str needs { std.sys.Process } {

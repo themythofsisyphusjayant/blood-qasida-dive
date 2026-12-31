@@ -2,18 +2,18 @@
 
 ## Option 1 — Install Prebuilt `.deb` (Recommended)
 
-Download `blood-qasida-dive_0.8.0_amd64.deb` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest), then:
+Download `blood-qasida-dive_0.9.0_amd64.deb` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest), then:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS.txt
-sudo apt install ./blood-qasida-dive_0.8.0_amd64.deb
+sudo apt install ./blood-qasida-dive_0.9.0_amd64.deb
 sudo apt install -y wmctrl scrot xfce4-terminal mousepad pulseaudio-utils playerctl
 dive_agent doctor
 dive_agent providers
 dive-hotkey &
 ```
 
-As of **v0.8.0**, `dive_agent` automatically resolves `qasida_core`, `dive_grab`, and `dive_a11y` from `$DIVE_QASIDA_BIN`, `./build/`, `/usr/local/bin/`, or `$PATH` — zero environment variables required after `.deb` installation.
+As of **v0.9.0**, `dive_agent` automatically resolves `qasida_core`, `dive_grab`, and `dive_a11y` from `$DIVE_QASIDA_BIN`, `./build/`, `/usr/local/bin/`, or `$PATH` — zero environment variables required after `.deb` installation.
 
 ## Option 2 — Build From Source
 
@@ -39,7 +39,7 @@ cd blood-qasida-dive
 make all
 make verify
 make deb
-sudo apt install ./dist/blood-qasida-dive_0.8.0_amd64.deb
+sudo apt install ./dist/blood-qasida-dive_0.9.0_amd64.deb
 ```
 
 ## Running the Native Dynamic Notch HUD (`dive_ui`)

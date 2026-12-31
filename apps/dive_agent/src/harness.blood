@@ -78,6 +78,18 @@ pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> Ste
     let route_us = elapsed_us_since(t_route)
     let ts_ms = std.sys.Clock.now() / 1000000
 
+    // Fail loud, never silently degrade to the mock planner (v0.8.0 bug:
+    // qasida_core not found -> "open terminal"/"stop" answered by mock).
+    if route.reason == "qasida_unavailable" {
+        return StepOutput {
+            ok: false,
+            source: "qasida-unavailable",
+            action: "error",
+            message: "qasida_core not found (looked beside dive_agent, ./build, /usr/local/bin, ~/.local/bin, $PATH). Install the full .deb/tarball (all 5 binaries together) or set DIVE_QASIDA_BIN=/path/to/qasida_core, then run: dive_agent doctor",
+            compacted: false,
+        }
+    }
+
     // Fast-path matched by Qasida intent router (zero LLM turns)
     if route.matched {
         if route.kind == "prepare" {

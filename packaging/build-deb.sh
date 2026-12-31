@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.8.0}"
+VERSION="${1:-0.9.0}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 PKG_NAME="blood-qasida-dive_${VERSION}_amd64"

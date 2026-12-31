@@ -276,6 +276,12 @@ fn mock_plan(goal: str) -> PlanStep {
             reply: "Opening GitHub (mock planner step 1).",
         }
     }
+    if g.contains("terminal") || g.contains("console") {
+        return PlanStep { ok: true, kind: "open_app", value: "xfce4-terminal", reply: "Launching terminal (mock planner)." }
+    }
+    if g.contains("files") || g.contains("downloads") {
+        return PlanStep { ok: true, kind: "open_path", value: "~/Downloads", reply: "Opening Downloads (mock planner)." }
+    }
     if g.contains("calculator") || g.contains("calc") {
         return PlanStep {
             ok: true,
@@ -308,7 +314,26 @@ fn mock_plan(goal: str) -> PlanStep {
     }
 }
 
+fn parse_action_line(t: str) -> PlanStep {
+    let rest = t[7..t.len()].trim()
+    let parts = rest.split(" ")
+    if parts.len() >= 2 {
+        let kind = parts[0].clone()
+        let val = dive_core.join_words(parts.view_of(), 1)
+        return PlanStep { ok: true, kind: kind, value: val, reply: t }
+    }
+    PlanStep { ok: true, kind: "reply", value: "", reply: t }
+}
+
 pub fn parse_action_text(text: str) -> PlanStep {
+    // CLI providers (opencode/claude/codex) print banners/progress around
+    // the answer; scan for the ACTION line instead of requiring line 1.
+    for line in text.split("\n") {
+        let l = line.trim()
+        if l.starts_with("ACTION:") {
+            return parse_action_line(l)
+        }
+    }
     let t = text.trim()
     if t.starts_with("ACTION:") {
         let rest = t[7..t.len()].trim()
@@ -396,8 +421,13 @@ fn call_cli_provider(provider: str, prompt: str) -> PlanStep needs { std.sys.Pro
         _ => return PlanStep { ok: false, kind: "error", value: "", reply: "unknown CLI provider: ${provider}" }
     }
     try {
-        let cmd = std.sys.command(provider)
-        cmd.args = args
+        // Hard 90s guard: a hung/quota-exhausted CLI must not freeze the notch.
+        let cmd = std.sys.command("timeout")
+        let full_args: Vec<str> = ["90", provider.clone()]
+        for a in args {
+            full_args.push(a)
+        }
+        cmd.args = full_args
         let out = std.sys.Process.run(cmd)?
         let text = out.stdout.trim()
         if text.is_empty() {
@@ -406,7 +436,7 @@ fn call_cli_provider(provider: str, prompt: str) -> PlanStep needs { std.sys.Pro
         parse_action_text(text)
     } catch {
         std.sys.IoError { .. } => PlanStep { ok: false, kind: "error", value: "", reply: "${provider} CLI not found on PATH" }
-        std.sys.Nonzero { .. } => PlanStep { ok: false, kind: "error", value: "", reply: "${provider} CLI exited nonzero" }
+        std.sys.Nonzero { .. } => PlanStep { ok: false, kind: "error", value: "", reply: "${provider} CLI exited nonzero or timed out after 90s (check it is installed, signed in, and has quota: ${provider} --version)" }
     }
 }
 

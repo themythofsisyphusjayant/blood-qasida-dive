@@ -117,7 +117,7 @@ echo "=== 7. Pointer context (best-effort on headless DISPLAY) ==="
 echo "=== 8. v0.3.0 persistent worker IPC bench ==="
 "$DIVE" bench 20
 
-echo "=== 9. v0.8.0 20 API presets, framed warm REPL, loop, steer-exec --stdin + TTS quiet, warm MIT-SHM ==="
+echo "=== 9. v0.9.0 20 API presets, framed warm REPL, loop, steer-exec --stdin + TTS quiet, warm MIT-SHM ==="
 PROV_OUT="$("$DIVE" providers)"
 for p in ollama lmstudio gemini openrouter nvidia groq cerebras sambanova fireworks perplexity deepseek together mistral xai openai custom; do
     echo "$PROV_OUT" | grep -q "$p"
@@ -149,5 +149,12 @@ fi
 
 echo "=== 10. Trace JSONL ==="
 "$DIVE" trace 5
+
+echo "=== 11. sibling helper resolution from foreign cwd (v0.9.0 regression) ==="
+# v0.8.0 bug: launching from $HOME lost qasida_core -> silent mock planner.
+SIB_OUT="$(cd /tmp && env -u DIVE_QASIDA_BIN "$ROOT/build/dive_agent" run "open terminal")"
+echo "$SIB_OUT"
+echo "$SIB_OUT" | grep -q "qasida-route"
+echo "sibling qasida_core resolution: OK"
 
 echo "=== ALL HYBRID CHECKS PASSED ==="

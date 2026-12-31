@@ -61,6 +61,14 @@ as frosted glass.
 
 ---
 
+
+> **Not working / mock planner answers everything?** You are on v0.8.0 or
+> `qasida_core` is missing beside `dive_agent`. Upgrade to **v0.9.0+**
+> (`.deb` below), keep all 5 binaries together, then run `dive_agent doctor`
+> — `qasida_test` must say `SELFTEST OK`. For a live provider, `opencode`
+> must be installed, signed in, and have quota (`opencode --version`);
+> otherwise pick `gemini`/`openrouter`/etc. and export its API key.
+
 ## Full Setup & Installation (Ubuntu 24.04 / Linux Mint 22 Xfce)
 
 ### Option A — Install Prebuilt `.deb` (Recommended, 30 Seconds)
@@ -69,12 +77,12 @@ Download the latest `.deb` from [GitHub Releases](https://github.com/themythofsi
 
 ```bash
 # 1. Download & verify checksum
-curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.8.0/blood-qasida-dive_0.8.0_amd64.deb
-curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.8.0/SHA256SUMS.txt
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.0/blood-qasida-dive_0.9.0_amd64.deb
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.0/SHA256SUMS.txt
 sha256sum -c --ignore-missing SHA256SUMS.txt
 
 # 2. Install system-wide (pulls runtime deps automatically)
-sudo apt install ./blood-qasida-dive_0.8.0_amd64.deb
+sudo apt install ./blood-qasida-dive_0.9.0_amd64.deb
 
 # 3. Optional recommended desktop tools
 sudo apt install -y wmctrl scrot xfce4-terminal mousepad pulseaudio-utils playerctl
@@ -97,8 +105,8 @@ Installed files:
 ### Option B — Install Portable `.tar.gz` (No `dpkg`)
 
 ```bash
-curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.8.0/blood-qasida-dive-v0.8.0-linux-x86_64.tar.gz
-tar -xzf blood-qasida-dive-v0.8.0-linux-x86_64.tar.gz
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.0/blood-qasida-dive-v0.9.0-linux-x86_64.tar.gz
+tar -xzf blood-qasida-dive-v0.9.0-linux-x86_64.tar.gz
 sudo install -m 0755 build/dive_agent build/dive_ui build/qasida_core build/dive_grab build/dive_a11y /usr/local/bin/
 sudo install -m 0755 packaging/dive-hotkey.sh /usr/local/bin/dive-hotkey
 sudo install -m 0644 packaging/dive-notch.desktop /usr/share/applications/blood-qasida-dive-notch.desktop
@@ -128,10 +136,10 @@ git clone https://github.com/themythofsisyphusjayant/blood-qasida-dive.git
 cd blood-qasida-dive
 make all        # builds qasida_core, dive_agent, dive_ui, dive_grab, dive_a11y
 make verify     # runs checks, 14/14 tests, 0-warning lint, E2E suite, IPC & MIT-SHM benches
-make deb        # creates dist/blood-qasida-dive_0.8.0_amd64.deb
+make deb        # creates dist/blood-qasida-dive_0.9.0_amd64.deb
 
 # 5. (Optional) Install locally system-wide
-sudo apt install ./dist/blood-qasida-dive_0.8.0_amd64.deb
+sudo apt install ./dist/blood-qasida-dive_0.9.0_amd64.deb
 ```
 
 ### Verify Your Installation
@@ -273,7 +281,7 @@ rm -rf ~/.cache/blood-qasida-dive
 
 ## Why Hybrid Blood + Qasida vs Cloud-Only / Heavy Desktop Agents
 
-| Dimension | `blood-qasida-dive` v0.8.0 (Measured) | Typical Cloud-Only / Heavy Agents |
+| Dimension | `blood-qasida-dive` v0.9.0 (Measured) | Typical Cloud-Only / Heavy Agents |
 |---|---|---|
 | **Local binary footprint** | **~1.6 MB** total (5 native binaries) | Tens of MB (e.g. Rust ~60 MB) or Electron/Python stacks |
 | **Warm MIT-SHM X11 capture (1280×1024 → 96×54)** | **`2.2 ms/frame`** (`dive_grab --serve`, **3.8×** faster than spawn) | 100–300 ms PNG encode/decode loops |

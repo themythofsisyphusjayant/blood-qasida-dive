@@ -14,26 +14,76 @@ pub struct DiveConfig {
     pub trace_path: str
 }
 
+priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+// Resolve a helper binary that ships beside dive_agent/dive_ui.
+// v0.8.0 only checked ./build and /usr/local/bin, so launching the
+// extracted tarball from the desktop (cwd = $HOME) silently lost
+// qasida_core and every command fell through to the mock planner.
+pub fn resolve_helper_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    // 1. Sibling of this executable (tarball build/ dir, /usr/local/bin, ...)
+    let args = std.os.args()
+    if args.len() >= 1 {
+        let exe = args[0].clone()
+        let parts = exe.split("/")
+        if parts.len() >= 2 {
+            let dir_parts: Vec<str> = []
+            for i in 0..(parts.len() - 1) {
+                dir_parts.push(parts[i].clone())
+            }
+            let dir = std.text.join(dir_parts, "/")
+            let sibling = if dir.is_empty() { name.clone() } else { "${dir}/${name}" }
+            if file_exists(sibling) {
+                return sibling
+            }
+            let sibling_build = "${dir}/build/${name}"
+            if file_exists(sibling_build) {
+                return sibling_build
+            }
+        }
+    }
+    // 2. Repo / extracted-tarball layouts relative to cwd
+    let candidates: Vec<str> = [
+        "build/${name}",
+        "./${name}",
+        "/usr/local/bin/${name}",
+        "/usr/bin/${name}",
+    ]
+    for c in candidates {
+        if file_exists(c) {
+            return c
+        }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if !home.is_empty() {
+        let user_bin = "${home}/.local/bin/${name}"
+        if file_exists(user_bin) {
+            return user_bin
+        }
+    }
+    // 3. $PATH
+    let path_env = std.sys.Env.var("PATH") ?? ""
+    for dir in path_env.split(":") {
+        if !dir.is_empty() {
+            let cand = "${dir}/${name}"
+            if file_exists(cand) {
+                return cand
+            }
+        }
+    }
+    name.clone()
+}
+
 priv fn resolve_qasida_bin() -> str needs { std.sys.Env, std.sys.Fs } {
     let from_env = std.sys.Env.var("DIVE_QASIDA_BIN") ?? ""
     if !from_env.is_empty() {
         return from_env
     }
-    let local = "build/qasida_core"
-    let has_local = std.sys.Fs.exists(local) catch {
-        std.sys.IoError { .. } => false
-    }
-    if has_local {
-        return local
-    }
-    let sys_bin = "/usr/local/bin/qasida_core"
-    let has_sys = std.sys.Fs.exists(sys_bin) catch {
-        std.sys.IoError { .. } => false
-    }
-    if has_sys {
-        return sys_bin
-    }
-    "qasida_core"
+    resolve_helper_bin("qasida_core")
 }
 
 pub fn default_config() -> DiveConfig needs { std.sys.Env, std.sys.Fs } {
