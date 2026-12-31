@@ -274,12 +274,40 @@ Optional spoken feedback: `sudo apt install -y speech-dispatcher espeak-ng`
 
 ---
 
-## Uninstall
+## Uninstall / Delete the Already-Installed Copy and Reinstall Fresh
+
+If an old version is already installed (or commands are behaving like an
+old/mock build), remove it completely first, then reinstall fresh:
 
 ```bash
-sudo apt remove blood-qasida-dive
+# --- 1. Stop anything still running ---
+pkill -f dive_ui; pkill -f dive_agent; pkill -f dive-voice
+
+# --- 2. Remove the already-installed copy completely ---
+sudo apt remove --purge -y blood-qasida-dive || true
+sudo rm -f /usr/local/bin/dive_agent /usr/local/bin/dive_ui \
+  /usr/local/bin/qasida_core /usr/local/bin/dive_grab \
+  /usr/local/bin/dive_a11y /usr/local/bin/dive-hotkey \
+  /usr/local/bin/dive-voice \
+  /usr/share/applications/blood-qasida-dive-notch.desktop
+sudo rm -rf /usr/local/share/blood-qasida-dive
 rm -f ~/.config/autostart/dive-orb.desktop
 rm -rf ~/.cache/blood-qasida-dive
+# Optional, only to redo voice setup from zero (deletes the local
+# whisper.cpp build + speech model, so --setup will download again):
+# rm -rf ~/.local/share/blood-qasida-dive
+
+# --- 3. Reinstall fresh (v0.9.1) ---
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.1/blood-qasida-dive_0.9.1_amd64.deb
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.1/SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
+sudo apt install ./blood-qasida-dive_0.9.1_amd64.deb
+
+# --- 4. Verify the fresh install ---
+dive_agent doctor        # qasida_test must say SELFTEST OK
+dive-voice --setup       # one-time voice setup (skip if already done)
+dive-voice --doctor      # must say READY
+dive_agent run --live "open terminal"
 ```
 
 ---
