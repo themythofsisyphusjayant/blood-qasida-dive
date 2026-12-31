@@ -78,12 +78,12 @@ Download the latest `.deb` from [GitHub Releases](https://github.com/themythofsi
 
 ```bash
 # 1. Download & verify checksum
-curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.1/blood-qasida-dive_0.9.1_amd64.deb
-curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.1/SHA256SUMS.txt
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.2/blood-qasida-dive_0.9.2_amd64.deb
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.2/SHA256SUMS.txt
 sha256sum -c --ignore-missing SHA256SUMS.txt
 
 # 2. Install system-wide (pulls runtime deps automatically)
-sudo apt install ./blood-qasida-dive_0.9.1_amd64.deb
+sudo apt install ./blood-qasida-dive_0.9.2_amd64.deb
 
 # 3. Optional recommended desktop tools
 sudo apt install -y wmctrl scrot xfce4-terminal mousepad pulseaudio-utils playerctl
@@ -106,8 +106,8 @@ Installed files:
 ### Option B — Install Portable `.tar.gz` (No `dpkg`)
 
 ```bash
-curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.1/blood-qasida-dive-v0.9.1-linux-x86_64.tar.gz
-tar -xzf blood-qasida-dive-v0.9.1-linux-x86_64.tar.gz
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.2/blood-qasida-dive-v0.9.2-linux-x86_64.tar.gz
+tar -xzf blood-qasida-dive-v0.9.2-linux-x86_64.tar.gz
 sudo install -m 0755 build/dive_agent build/dive_ui build/qasida_core build/dive_grab build/dive_a11y /usr/local/bin/
 sudo install -m 0755 packaging/dive-hotkey.sh /usr/local/bin/dive-hotkey
 sudo install -m 0644 packaging/dive-notch.desktop /usr/share/applications/blood-qasida-dive-notch.desktop
@@ -137,10 +137,10 @@ git clone https://github.com/themythofsisyphusjayant/blood-qasida-dive.git
 cd blood-qasida-dive
 make all        # builds qasida_core, dive_agent, dive_ui, dive_grab, dive_a11y
 make verify     # runs checks, 21/21 tests, 0-warning lint, E2E suite, IPC & MIT-SHM benches
-make deb        # creates dist/blood-qasida-dive_0.9.1_amd64.deb
+make deb        # creates dist/blood-qasida-dive_0.9.2_amd64.deb
 
 # 5. (Optional) Install locally system-wide
-sudo apt install ./dist/blood-qasida-dive_0.9.1_amd64.deb
+sudo apt install ./dist/blood-qasida-dive_0.9.2_amd64.deb
 ```
 
 ### Verify Your Installation
@@ -323,11 +323,11 @@ rm -rf ~/.cache/blood-qasida-dive
 # whisper.cpp build + speech model, so --setup will download again):
 # rm -rf ~/.local/share/blood-qasida-dive
 
-# --- 3. Reinstall fresh (v0.9.1) ---
-curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.1/blood-qasida-dive_0.9.1_amd64.deb
-curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.1/SHA256SUMS.txt
+# --- 3. Reinstall fresh (v0.9.2) ---
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.2/blood-qasida-dive_0.9.2_amd64.deb
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.9.2/SHA256SUMS.txt
 sha256sum -c --ignore-missing SHA256SUMS.txt
-sudo apt install ./blood-qasida-dive_0.9.1_amd64.deb
+sudo apt install ./blood-qasida-dive_0.9.2_amd64.deb
 
 # --- 4. Verify the fresh install ---
 dive_agent doctor        # qasida_test must say SELFTEST OK
@@ -340,7 +340,7 @@ dive_agent run --live "open terminal"
 
 ## Why Hybrid Blood + Qasida vs Cloud-Only / Heavy Desktop Agents
 
-| Dimension | `blood-qasida-dive` v0.9.1 (Measured) | Typical Cloud-Only / Heavy Agents |
+| Dimension | `blood-qasida-dive` v0.9.2 (Measured) | Typical Cloud-Only / Heavy Agents |
 |---|---|---|
 | **Local binary footprint** | **~1.6 MB** total (5 native binaries) | Tens of MB (e.g. Rust ~60 MB) or Electron/Python stacks |
 | **Warm MIT-SHM X11 capture (1280×1024 → 96×54)** | **`2.2 ms/frame`** (`dive_grab --serve`, **3.8×** faster than spawn) | 100–300 ms PNG encode/decode loops |
