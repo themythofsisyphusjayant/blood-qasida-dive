@@ -66,7 +66,7 @@ scrolledwindow { background-color: rgba(6,6,8,0.45); border: 1px solid rgba(255,
 scrollbar slider { background-color: rgba(255,255,255,0.28); border-radius: 999px; min-width: 6px; min-height: 6px; }"
 }
 
-fn find_agent_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+fn find_agent_bin() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let from_env = std.sys.Env.var("DIVE_AGENT_BIN") ?? ""
     if !from_env.is_empty() {
         return from_env

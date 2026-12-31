@@ -24,11 +24,19 @@ priv fn file_exists(path: str) -> bool needs { std.sys.Fs } {
 // v0.8.0 only checked ./build and /usr/local/bin, so launching the
 // extracted tarball from the desktop (cwd = $HOME) silently lost
 // qasida_core and every command fell through to the mock planner.
-pub fn resolve_helper_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+pub fn resolve_helper_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     // 1. Sibling of this executable (tarball build/ dir, /usr/local/bin, ...)
-    let args = std.os.args()
-    if args.len() >= 1 {
-        let exe = args[0].clone()
+    // std.os.args()[0] is the subcommand in Blood, so read /proc/self/exe.
+    let exe = try {
+        let cmd = std.sys.command("readlink")
+        cmd.args = ["/proc/self/exe"]
+        let out = std.sys.Process.run(cmd)?
+        out.stdout.trim()
+    } catch {
+        std.sys.IoError { .. } => ""
+        std.sys.Nonzero { .. } => ""
+    }
+    if !exe.is_empty() {
         let parts = exe.split("/")
         if parts.len() >= 2 {
             let dir_parts: Vec<str> = []
@@ -78,7 +86,7 @@ pub fn resolve_helper_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
     name.clone()
 }
 
-priv fn resolve_qasida_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+priv fn resolve_qasida_bin() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let from_env = std.sys.Env.var("DIVE_QASIDA_BIN") ?? ""
     if !from_env.is_empty() {
         return from_env
@@ -86,7 +94,7 @@ priv fn resolve_qasida_bin() -> str needs { std.sys.Env, std.sys.Fs } {
     resolve_helper_bin("qasida_core")
 }
 
-pub fn default_config() -> DiveConfig needs { std.sys.Env, std.sys.Fs } {
+pub fn default_config() -> DiveConfig needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     let qbin = resolve_qasida_bin()
     let prov = std.sys.Env.var("DIVE_PROVIDER") ?? "mock"
