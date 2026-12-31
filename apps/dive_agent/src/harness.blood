@@ -85,7 +85,7 @@ pub fn execute_utterance(mut sess: DiveSession, utterance: str, rev: u64) -> Ste
             ok: false,
             source: "qasida-unavailable",
             action: "error",
-            message: "qasida_core not found (looked beside dive_agent, ./build, /usr/local/bin, ~/.local/bin, $PATH). Install the full .deb/tarball (all 5 binaries together) or set DIVE_QASIDA_BIN=/path/to/qasida_core, then run: dive_agent doctor",
+            message: "qasida_core not found (looked beside dive_agent, ./build, /usr/local/bin, ~/.local/bin, $$PATH). Install the full .deb/tarball (all 5 binaries together) or set DIVE_QASIDA_BIN=/path/to/qasida_core, then run: dive_agent doctor",
             compacted: false,
         }
     }
