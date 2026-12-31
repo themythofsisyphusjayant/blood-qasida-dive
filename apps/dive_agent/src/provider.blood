@@ -320,9 +320,9 @@ fn parse_action_line(t: str) -> PlanStep {
     if parts.len() >= 2 {
         let kind = parts[0].clone()
         let val = dive_core.join_words(parts.view_of(), 1)
-        return PlanStep { ok: true, kind: kind, value: val, reply: t }
+        return PlanStep { ok: true, kind: kind, value: val, reply: t.clone() }
     }
-    PlanStep { ok: true, kind: "reply", value: "", reply: t }
+    PlanStep { ok: true, kind: "reply", value: "", reply: t.clone() }
 }
 
 pub fn parse_action_text(text: str) -> PlanStep {
@@ -425,7 +425,7 @@ fn call_cli_provider(provider: str, prompt: str) -> PlanStep needs { std.sys.Pro
         let cmd = std.sys.command("timeout")
         let full_args: Vec<str> = ["90", provider.clone()]
         for a in args {
-            full_args.push(a)
+            full_args.push(a.clone())
         }
         cmd.args = full_args
         let out = std.sys.Process.run(cmd)?
