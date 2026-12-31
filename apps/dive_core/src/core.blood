@@ -55,7 +55,7 @@ pub fn resolve_helper_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
     ]
     for c in candidates {
         if file_exists(c) {
-            return c
+            return c.clone()
         }
     }
     let home = std.sys.Env.var("HOME") ?? ""
