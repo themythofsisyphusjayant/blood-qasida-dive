@@ -153,7 +153,6 @@ echo "=== 10. Trace JSONL ==="
 echo "=== 11. sibling helper resolution from foreign cwd (v0.9.0 regression) ==="
 # v0.8.0 bug: launching from $HOME lost qasida_core -> silent mock planner.
 SIB_OUT="$(cd /tmp && env -u DIVE_QASIDA_BIN "$ROOT/build/dive_agent" run "open terminal" || true)"
-"$ROOT/build/dive_agent" doctor || true
 echo "$SIB_OUT"
 echo "$SIB_OUT" | grep -q "qasida-route"
 echo "sibling qasida_core resolution: OK"

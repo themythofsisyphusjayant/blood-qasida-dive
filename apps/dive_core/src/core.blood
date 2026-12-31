@@ -28,8 +28,9 @@ pub fn resolve_helper_bin(name: str) -> str needs { std.sys.Env, std.sys.Fs, std
     // 1. Sibling of this executable (tarball build/ dir, /usr/local/bin, ...)
     // std.os.args()[0] is the subcommand in Blood, so read /proc/self/exe.
     let exe = try {
-        let cmd = std.sys.command("readlink")
-        cmd.args = ["/proc/self/exe"]
+        // /proc/self would be readlink itself; $PPID is this process.
+        let cmd = std.sys.command("sh")
+        cmd.args = ["-c", "readlink /proc/$PPID/exe"]
         let out = std.sys.Process.run(cmd)?
         out.stdout.trim()
     } catch {
