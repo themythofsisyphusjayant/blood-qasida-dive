@@ -1,0 +1,70 @@
+// Qasida 3.0.1 — Pre-compaction summariser (parity slice 4)
+//
+// Deterministic extractive compaction of the "; "-joined session
+// context, run by Blood at 70% of the context window (turn 7 of 10)
+// so the rollover at turn 10 is a swap, not a summarise-on-the-spot.
+// Keeps, in original order: the first line (early goal/fact), any
+// line carrying a fact marker (remember/fact:/goal/codename), and
+// the last three lines (recent state). Consecutive duplicates drop.
+// Every kept line passes the slice-3 redaction gate first, so a
+// secret that reached the context never persists into the summary.
+// Output is hard-bounded to budget_chars (clamped 120..2000).
+
+import "util.fg";
+import "safety_gate.fg";
+
+fn compact_is_fact_line(lower: str) -> bool {
+    return has_substring(lower, "remember")
+        || has_substring(lower, "fact:")
+        || has_substring(lower, "codename")
+        || has_substring(lower, "goal:");
+}
+
+fn compact_trim(s: str) -> str {
+    let mut a: int = 0;
+    let mut b: int = len(s);
+    while a < b && substr(s, a, 1) == " " {
+        a = a + 1;
+    }
+    while b > a && substr(s, b - 1, 1) == " " {
+        b = b - 1;
+    }
+    return substr(s, a, b - a);
+}
+
+fn summarise_context(raw: str, budget_chars: int) -> str {
+    let mut budget: int = budget_chars;
+    if budget < 120 { budget = 120; }
+    if budget > 2000 { budget = 2000; }
+    let parts: [str] = split(raw, ";");
+    let n: int = len(parts);
+    let mut out: str = "";
+    let mut prev_kept: str = "";
+    let mut i: int = 0;
+    while i < n {
+        let line: str = compact_trim(parts[i]);
+        if len(line) > 0 {
+            let keep: bool = i == 0
+                || i >= n - 3
+                || compact_is_fact_line(ascii_lower(line));
+            if keep && line != prev_kept {
+                let safe: str = redact_text(line);
+                let mut cand: str = safe;
+                if len(out) > 0 {
+                    cand = out + "; " + safe;
+                }
+                if len(cand) <= budget {
+                    out = cand;
+                    prev_kept = line;
+                } else if len(out) == 0 {
+                    out = substr(safe, 0, budget);
+                    prev_kept = line;
+                }
+                // Over budget: later (recent) lines are skipped, the
+                // early fact already kept is never evicted.
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}

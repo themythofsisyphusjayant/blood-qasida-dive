@@ -10,8 +10,9 @@ A voice-steerable **Linux X11/Xfce computer-use agent** inspired by [BUA Dive](h
 - **Zero-config `.deb` install:** auto-discovers `qasida_core`, `dive_grab`, and `dive_a11y` from `$PATH` or `/usr/local/bin` from **any** directory
 - **Warm MIT-SHM frame capture (`GrabWorker`):** **`2.2 ms/frame`** (`3.8×` faster than spawn-per-frame) + **`368–395 µs`** Qasida Sobel CV diff (**`~2.4 ms` total**)
 - **20 Built-in API & Local Providers:** `mock`, `ollama`, `lmstudio`, **`gemini`**, **`openrouter`**, **`nvidia`**, **`fireworks`**, **`perplexity`**, `groq`, `cerebras`, `sambanova`, `deepseek`, `together`, `mistral`, `xai`, `openai`, `custom`, plus local CLIs (`opencode`, `claude`, `codex`)
+- **Warm provider sessions + pre-compaction:** CLI providers (`claude`/`codex`/`opencode`) capture their session id on turn 1 and resume it after (`--resume` / `exec resume` / `--session`); at turn 7 of 10 the Qasida summariser pre-computes a bounded, redacted context summary that swaps in at rollover, so early facts survive at turn-1 prompt size
 - **Bounded multi-turn loop & streaming voice:** `dive_agent loop` + `dive_agent steer-exec --stdin --tts` with instant `quiet`/`shush` TTS silence and `stop`/`hold` barge-in
-- **Static discipline:** zero external Blood dependencies, **`0 lint findings`** on `blood lint`, **`19/19`** Blood tests, **`39/39`** Qasida selftest checks
+- **Static discipline:** zero external Blood dependencies, **`0 lint findings`** on `blood lint`, **`21/21`** Blood tests, **`44/44`** Qasida selftest checks
 
 > **Docs:** [SETUP_GUIDE.md](SETUP_GUIDE.md) · [SECURITY_NOTE.md](SECURITY_NOTE.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Latest Release](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest)
 
@@ -135,7 +136,7 @@ export PATH="$HOME/.venv/qasida/bin:$PATH"
 git clone https://github.com/themythofsisyphusjayant/blood-qasida-dive.git
 cd blood-qasida-dive
 make all        # builds qasida_core, dive_agent, dive_ui, dive_grab, dive_a11y
-make verify     # runs checks, 19/19 tests, 0-warning lint, E2E suite, IPC & MIT-SHM benches
+make verify     # runs checks, 21/21 tests, 0-warning lint, E2E suite, IPC & MIT-SHM benches
 make deb        # creates dist/blood-qasida-dive_0.9.1_amd64.deb
 
 # 5. (Optional) Install locally system-wide
@@ -233,6 +234,10 @@ dive_agent pointer                       # cursor (x, y) + active window title
 # "what does this mean"). Cursor + AT-SPI element label go to the
 # planner only after the Qasida redaction gate (emails/tokens/OTPs out).
 dive_agent pointer-ask "what does this mean"
+# Warm sessions: repl keeps the provider session warm across turns;
+# "session" inside repl shows keeper state. warm-bench runs the
+# 11-turn acceptance (fact turn 1, recall turn 11, latency check).
+dive_agent warm-bench
 dive_agent glide 640 512 8               # smooth ease-out cursor motion
 dive_agent watch 6 50 2                  # warm MIT-SHM + Sobel CV settle loop
 dive_agent trace 10                      # recent structured JSONL latency trace

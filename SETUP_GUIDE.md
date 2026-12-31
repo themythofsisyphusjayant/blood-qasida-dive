@@ -95,6 +95,15 @@ stop/hold/quiet always barge in. Point at a control and ask
 `dive_agent pointer-ask "what does this mean"` (or say it in voice):
 the element label reaches the planner only after Qasida redaction.
 
+Warm provider sessions: with `--provider claude|codex|opencode` the
+repl/loop captures the CLI session id on the first planner turn and
+resumes that same session on later turns instead of cold-starting.
+Context is pre-compacted at turn 7 of 10 by `qasida_core compact`
+(bounded, redacted summary; early facts kept) and swapped in at
+rollover. Type `session` in the repl to inspect keeper state, or run
+`dive_agent warm-bench` for the 11-turn recall/latency acceptance.
+`DIVE_PROVIDER_BIN` overrides the CLI binary path if needed.
+
 Bind `dive-hotkey --voice` to `Alt+Shift+Space` in Xfce Keyboard settings
 for global voice steering (`Alt+Space` = toggle notch). If doctor says no
 recorder: `sudo apt install -y pipewire-bin pulseaudio-utils alsa-utils`,

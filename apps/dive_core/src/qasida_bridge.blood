@@ -194,3 +194,24 @@ pub fn qasida_cv_settle(bin_path: str, calm_needed: u64, frame_paths: [str]) -> 
     }
     run_qasida_any_exit(bin_path, args)
 }
+
+// Pre-compaction summary (parity slice 4). .None when Qasida is
+// unavailable/malformed; caller falls back to the Blood-local
+// extractive trim (same keep rules, no redaction) rather than
+// dropping context silently.
+pub fn parse_compact_line(line: str) -> Option<str> {
+    let t = line.trim()
+    if t.starts_with("COMPACT\t") {
+        return .Some(t[8..t.len()].clone())
+    }
+    .None
+}
+
+pub fn qasida_compact(bin_path: str, text: str, budget_chars: u64) -> Option<str> needs { std.sys.Process } {
+    let clean = text.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let (ok, out) = run_qasida(bin_path, ["compact", "${budget_chars}", clean])
+    if !ok {
+        return .None
+    }
+    parse_compact_line(out)
+}

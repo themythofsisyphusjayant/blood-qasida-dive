@@ -57,6 +57,7 @@ fn cmd_doctor(cfg: dive_core.DiveConfig) needs { std.sys.Env, std.sys.Fs, std.sy
     let display = std.sys.Env.var("DISPLAY") ?? "(unset)"
     println_out("  DISPLAY     : ${display}")
     println_out("  provider    : ${cfg.provider} (model=${cfg.model})")
+    println_out("  warm_session: ${if keeper_is_cli(cfg.provider) { "cli session resume (claude --resume / codex exec resume / opencode --session), id captured turn 1" } else { "compacted-summary context (stateless provider)" }}; pre-compaction at turn ${cfg.compact_at_turn}/${cfg.compact_window} via qasida_core compact")
     let key_set = !(std.sys.Env.var("DIVE_API_KEY") ?? "").is_empty()
     println_out("  DIVE_API_KEY: ${if key_set { "set" } else { "unset (mock/ollama offline ready)" }}")
     println_out("  trace_path  : ${cfg.trace_path}")
@@ -396,6 +397,51 @@ struct LoopOpts {
     verify: bool
 }
 
+// Slice 4 acceptance bench: 11 warm turns, early fact planted turn 1,
+// rollover at turn 10, recall asked turn 11. Turn-11 latency must stay
+// within 20% of turn 1 (+2ms scheduler slack at microsecond scale).
+priv fn cmd_warm_bench(cfg: dive_core.DiveConfig) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let worker = dive_core.worker_spawn(cfg.qasida_bin) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("warm-bench: failed to start qasida_core serve worker")
+            return 1
+        }
+    }
+    if !dive_core.worker_ping(mut worker) {
+        dive_core.worker_close(move worker)
+        std.sys.Stdio.eprintln("warm-bench: qasida_core worker did not respond to PING")
+        return 1
+    }
+    let sess = new_session(cfg)
+    let turn1_us: u64 = 0
+    let turn11_us: u64 = 0
+    let recall_ok = false
+    for turn in 1..=11 {
+        let goal = if turn == 1 {
+            "remember that the project codename is Kavya-7"
+        } else if turn == 11 {
+            "what is the project codename"
+        } else {
+            "tell me about topic ${turn} please"
+        }
+        let t0 = std.sys.Clock.now()
+        let out = execute_utterance_warm(mut sess, mut worker, goal, turn)
+        let us = elapsed_us_since(t0)
+        println_out("WARM_TURN turn=${turn} us=${us} ok=${out.ok} compacted=${out.compacted} msg=${out.message}")
+        if turn == 1 {
+            turn1_us = us
+        }
+        if turn == 11 {
+            turn11_us = us
+            recall_ok = std.text.ascii_lower_str(out.message).contains("kavya-7")
+        }
+    }
+    dive_core.worker_close(move worker)
+    let within = turn11_us <= turn1_us * 6 / 5 + 2000
+    println_out("WARM_BENCH provider=${cfg.provider} turn1_us=${turn1_us} turn11_us=${turn11_us} within_20pct_plus_slack=${within} recall=${recall_ok} ${keeper_format(sess.keeper)} context_chars=${sess.context_summary.len()}")
+    if recall_ok && within { 0 } else { 1 }
+}
+
 priv fn cmd_loop(cfg: dive_core.DiveConfig, goal: str, opts: LoopOpts) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let budget = if opts.max_steps == 0 { 4 } else if opts.max_steps > 12 { 12 } else { opts.max_steps }
     let worker = dive_core.worker_spawn(cfg.qasida_bin) catch {
@@ -504,6 +550,11 @@ priv fn cmd_repl(cfg: dive_core.DiveConfig, auto_approve: bool, framed: bool, ve
                 println_out(format_provider_table())
                 continue
             }
+            if cmd == "session" {
+                println_out("SESSION ${keeper_format(sess.keeper)} window=${sess.turn_in_window}/${sess.cfg.compact_window} precompactions=${sess.precompact_count} context_chars=${sess.context_summary.len()} pending=${if sess.pending_summary.is_empty() { "none" } else { "ready" }}")
+                println_out("CONTEXT ${sess.context_summary}")
+                continue
+            }
             if cmd == "pointer" {
                 let p = get_pointer_context()
                 println_out(if p.ok { "POINTER x=${p.x} y=${p.y} window=${p.window_id} title=\"${p.window_title}\"" } else { "POINTER unavailable" })
@@ -542,6 +593,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         println_out("  dive_agent wait-for <label[|label...]> [--timeout-ms N] [--poll-ms N]")
         println_out("  dive_agent wait-gone <label[|label...]> [--timeout-ms N] [--poll-ms N]")
         println_out("  dive_agent bench [iters]")
+        println_out("  dive_agent warm-bench [--provider <name>]   (11 warm turns: pre-compaction + recall + latency)")
         println_out("  dive_agent route <utterance...>")
         println_out("  dive_agent validate <kind> <value>")
         println_out("  dive_agent cv-diff <prev.pgm|ppm> <curr.pgm|ppm> [prev_win] [curr_win]")
@@ -624,6 +676,18 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         }
         cmd_repl(cfg, auto_approve, framed, verify)
         return 0
+    }
+    if cmd == "warm-bench" {
+        let idx: u64 = 1
+        while idx < args.len() {
+            if args[idx] == "--provider" && idx + 1 < args.len() {
+                cfg.provider = args[idx + 1].clone()
+                idx += 2
+            } else {
+                break
+            }
+        }
+        return cmd_warm_bench(cfg)
     }
     if cmd == "grab-bench" {
         let iters: u64 = if args.len() >= 2 {

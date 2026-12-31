@@ -269,6 +269,22 @@ fn mock_quoted(goal: str, key: str) -> str {
     rest[0..end].clone()
 }
 
+fn mock_plan_ctx(goal: str, context_summary: str) -> PlanStep {
+    let gl = std.text.ascii_lower_str(goal.trim())
+    // Warm-session recall (parity slice 4): answer from the compacted
+    // context the keeper carried across the rollover.
+    if gl.starts_with("remember") {
+        return PlanStep { ok: true, kind: "reply", value: "", reply: "Noted, ${goal.trim()} (mock planner)." }
+    }
+    if gl.contains("codename") || gl.contains("what did i ask") || gl.contains("recall") {
+        if context_summary.is_empty() {
+            return PlanStep { ok: true, kind: "reply", value: "", reply: "I have no earlier context to recall from (mock planner)." }
+        }
+        return PlanStep { ok: true, kind: "reply", value: "", reply: "From earlier context: ${context_summary} (mock planner)." }
+    }
+    mock_plan(goal)
+}
+
 fn mock_plan(goal: str) -> PlanStep {
     let g = std.text.ascii_lower_str(goal.trim())
     // Pointer question (parity slice 3): context was Qasida-redacted
@@ -373,6 +389,19 @@ pub fn parse_action_text(text: str) -> PlanStep {
         if l.starts_with("ACTION:") {
             return parse_action_line(l)
         }
+        // JSON-wrapped CLI output (claude/codex/opencode --json): the
+        // ACTION text sits inside a JSON string field on the same line.
+        let at = l.find("ACTION:") catch {
+            NotFound { .. } => continue
+        }
+        let raw_tail = l[at..l.len()].clone()
+        // The ACTION text ends at the JSON string's closing quote;
+        // anything after it (session_id etc.) is not part of the value.
+        let q = raw_tail.find("\"") catch {
+            NotFound { .. } => raw_tail.len()
+        }
+        let tail = raw_tail[0..q].clone().replace("\\n", " ")
+        return parse_action_line(tail.trim())
     }
     let t = text.trim()
     if t.starts_with("ACTION:") {
@@ -493,5 +522,163 @@ pub fn plan_next(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> 
         || p == "xai" || p == "grok" || p == "sambanova" || p == "ollama" || p == "lmstudio" {
         return call_openai_byok(cfg, goal, context_summary)
     }
-    mock_plan(goal)
+    mock_plan_ctx(goal, context_summary)
+}
+
+// ---- Warm provider sessions (parity slice 4) ----
+//
+// BUADive keeps persistent warm CLI sessions; the honest Linux
+// equivalent for claude/codex/opencode is their own session store:
+// the first turn runs with JSON output, the keeper captures the
+// session id, and every later turn resumes that same session
+// (claude --resume, codex exec resume, opencode --session) instead
+// of cold-starting with a re-sent context dump. The compacted
+// context summary still rides along as a belt-and-braces recall
+// anchor after a rollover. API/mock providers are stateless HTTP /
+// in-process, so for them the keeper just tracks turns and the
+// summary is the warm state. DIVE_PROVIDER_BIN overrides the CLI
+// binary (stub testing / non-PATH installs).
+pub struct ProviderKeeper {
+    pub provider: str
+    pub session_id: str
+    pub turns: u64
+    pub resumes: u64
+    pub cold_starts: u64
+}
+
+pub fn new_keeper(provider: str) -> ProviderKeeper {
+    ProviderKeeper {
+        provider: std.text.ascii_lower_str(provider.trim()),
+        session_id: "",
+        turns: 0,
+        resumes: 0,
+        cold_starts: 0,
+    }
+}
+
+pub fn keeper_is_cli(provider: str) -> bool {
+    let p = std.text.ascii_lower_str(provider.trim())
+    p == "opencode" || p == "claude" || p == "codex"
+}
+
+// Pure argv builder (unit-tested): empty session_id = cold start.
+pub fn keeper_args(provider: str, session_id: str, prompt: str) -> Vec<str> {
+    let p = std.text.ascii_lower_str(provider.trim())
+    if p == "claude" {
+        if session_id.is_empty() {
+            return ["-p", prompt.clone(), "--output-format", "json"]
+        }
+        return ["-p", prompt.clone(), "--resume", session_id.clone(), "--output-format", "json"]
+    }
+    if p == "codex" {
+        if session_id.is_empty() {
+            return ["exec", "--json", prompt.clone()]
+        }
+        return ["exec", "resume", session_id.clone(), "--json", prompt.clone()]
+    }
+    if p == "opencode" {
+        if session_id.is_empty() {
+            return ["run", "--format", "json", prompt.clone()]
+        }
+        return ["run", "--session", session_id.clone(), "--format", "json", prompt.clone()]
+    }
+    [prompt.clone()]
+}
+
+fn keeper_id_char_ok(c: str) -> bool {
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".contains(c)
+}
+
+// Capture the session id from CLI JSON output: claude "session_id",
+// codex "thread_id", opencode "sessionID". Charset-validated so a
+// malformed/hostile id can never become a surprising argv value.
+pub fn keeper_extract_session_id(output: str) -> str {
+    let keys: Vec<str> = ["\"session_id\":\"", "\"session_id\": \"", "\"thread_id\":\"", "\"thread_id\": \"", "\"sessionID\":\"", "\"sessionID\": \"", "session_id="]
+    for key in keys {
+        let at = output.find(key) catch {
+            NotFound { .. } => continue
+        }
+        let rest = output[(at + key.len())..output.len()]
+        let id: str = ""
+        for i in 0..rest.len() {
+            let c = rest[i..(i + 1)]
+            if !keeper_id_char_ok(c) {
+                break
+            }
+            id.push(c)
+        }
+        if id.len() >= 4 {
+            return id
+        }
+    }
+    ""
+}
+
+fn call_cli_provider_warm(mut keeper: ProviderKeeper, provider: str, prompt: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
+    let bin_override = std.sys.Env.var("DIVE_PROVIDER_BIN") ?? ""
+    let bin = if bin_override.is_empty() { provider.clone() } else { bin_override }
+    let resuming = !keeper.session_id.is_empty()
+    let args = keeper_args(provider, keeper.session_id, prompt)
+    try {
+        // Hard 90s guard: a hung/quota-exhausted CLI must not freeze the notch.
+        let cmd = std.sys.command("timeout")
+        let full_args: Vec<str> = ["90", bin.clone()]
+        for a in args {
+            full_args.push(a.clone())
+        }
+        cmd.args = full_args
+        let out = std.sys.Process.run(cmd)?
+        let text = out.stdout.trim()
+        if text.is_empty() {
+            return PlanStep { ok: false, kind: "error", value: "", reply: "${provider} returned empty output" }
+        }
+        let found = keeper_extract_session_id(text)
+        if !found.is_empty() {
+            keeper.session_id = found
+        }
+        if resuming {
+            keeper.resumes += 1
+        } else {
+            keeper.cold_starts += 1
+        }
+        keeper.turns += 1
+        parse_action_text(text)
+    } catch {
+        std.sys.IoError { .. } => PlanStep { ok: false, kind: "error", value: "", reply: "${provider} CLI not found on PATH" }
+        std.sys.Nonzero { .. } => PlanStep { ok: false, kind: "error", value: "", reply: "${provider} CLI exited nonzero or timed out after 90s (check it is installed, signed in, and has quota: ${provider} --version)" }
+    }
+}
+
+// Warm entry point: same routing as plan_next, but CLI providers go
+// through the keeper (session captured once, resumed after), and a
+// provider switch mid-session resets the keeper instead of resuming
+// another provider's session id.
+pub fn plan_next_warm(mut keeper: ProviderKeeper, cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> PlanStep needs { std.sys.Env, std.sys.Process } {
+    let p = std.text.ascii_lower_str(cfg.provider.trim())
+    if keeper.provider != p {
+        keeper.provider = p.clone()
+        keeper.session_id = ""
+        keeper.turns = 0
+        keeper.resumes = 0
+        keeper.cold_starts = 0
+    }
+    if keeper_is_cli(p) {
+        // Resumed session already holds history; still send the
+        // compacted summary so recall survives a session-store miss.
+        let prompt = build_prompt(goal, context_summary)
+        return call_cli_provider_warm(mut keeper, p, prompt)
+    }
+    keeper.turns += 1
+    if keeper.session_id.is_empty() {
+        keeper.session_id = "warm-${p}"
+        keeper.cold_starts += 1
+    } else {
+        keeper.resumes += 1
+    }
+    plan_next(cfg, goal, context_summary)
+}
+
+pub fn keeper_format(keeper: ProviderKeeper) -> str {
+    let mode = if keeper_is_cli(keeper.provider) { "cli-session-resume" } else { "summary-context" }
+    "provider=${keeper.provider} mode=${mode} session=${if keeper.session_id.is_empty() { "none" } else { keeper.session_id }} turns=${keeper.turns} resumes=${keeper.resumes} cold_starts=${keeper.cold_starts}"
 }

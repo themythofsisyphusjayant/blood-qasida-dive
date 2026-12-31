@@ -6,6 +6,7 @@
 //   qasida_core route <utterance...>
 //   qasida_core validate <action_kind> <value>
 //   qasida_core redact <text...>      (pointer-context redaction gate)
+//   qasida_core compact <budget> <text...>  (pre-compaction summary, slice 4)
 //   qasida_core serve                 (persistent stdin/stdout tab-delimited worker)
 //   qasida_core selftest
 //   qasida_core version
@@ -13,6 +14,7 @@
 import "cv_watch.fg";
 import "intent_router.fg";
 import "safety_gate.fg";
+import "compact.fg";
 
 fn join_from(argv: [str], start: int) -> str {
     let mut out: str = "";
@@ -102,6 +104,14 @@ fn handle_serve_line(line: str) -> bool {
             text = cols[1];
         }
         println("REDACTED\t" + redact_text(text));
+        return true;
+    }
+    if op == "COMPACT" {
+        if len(cols) < 3 {
+            println("ERR\tusage: COMPACT\t<budget_chars>\t<text>");
+            return true;
+        }
+        println("COMPACT\t" + summarise_context(cols[2], parse_int(cols[1])));
         return true;
     }
     if op == "CVDIFF" {
@@ -290,14 +300,24 @@ fn run_selftest() -> int {
     let red_quote: str = redact_text("window=\"Inbox password=hunter2\" element");
     assert(has_substring(red_quote, "password=[redacted]\" element"), "redaction must preserve closing quote");
 
-    println("SELFTEST\tOK\tchecks=39");
+        // 9. Pre-compaction summariser (parity slice 4): early fact and
+    // recent state survive rollover, secrets do not, budget holds.
+    let ctx: str = "reply:Noted remember codename is Kavya-7; plan:open_app=firefox; reply:topic 3; reply:topic 4; reply:topic 5; reply:topic 6; reply:topic 7; reply:password=hunter2; reply:topic 9; reply:topic 10";
+    let sum1: str = summarise_context(ctx, 480);
+    assert(has_substring(sum1, "Kavya-7"), "early fact must survive compaction");
+    assert(has_substring(sum1, "topic 10"), "recent line must survive compaction");
+    assert(!has_substring(sum1, "topic 4"), "middle filler must be compacted away");
+    assert(!has_substring(sum1, "hunter2"), "secret must not persist into summary");
+    assert(len(summarise_context(ctx, 120)) <= 120, "summary must respect budget");
+
+    println("SELFTEST\tOK\tchecks=44");
     return 0;
 }
 
 fn main() -> int {
     let argv: [str] = args();
     if len(argv) < 1 {
-        println("ERR\tusage: qasida_core <cv-diff|cv-settle|route|validate|redact|serve|selftest|version>");
+        println("ERR\tusage: qasida_core <cv-diff|cv-settle|route|validate|redact|compact|serve|selftest|version>");
         return 2;
     }
     let cmd: str = argv[0];
@@ -335,6 +355,14 @@ fn main() -> int {
     if cmd == "redact" {
         let text: str = join_from(argv, 1);
         println("REDACTED\t" + redact_text(text));
+        return 0;
+    }
+    if cmd == "compact" {
+        if len(argv) < 3 {
+            println("ERR\tusage: qasida_core compact <budget_chars> <text...>");
+            return 2;
+        }
+        println("COMPACT\t" + summarise_context(join_from(argv, 2), parse_int(argv[1])));
         return 0;
     }
     if cmd == "cv-diff" {

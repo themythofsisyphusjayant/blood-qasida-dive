@@ -128,3 +128,11 @@ pub fn worker_close(move w: QasidaWorker) needs { std.sys.Process, std.sys.Stdio
         std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "" }
     }
 }
+
+pub fn worker_compact(mut w: QasidaWorker, text: str, budget_chars: u64) -> Option<str> needs { std.sys.Stdio } {
+    let clean = text.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let resp = worker_request(mut w, "COMPACT\t${budget_chars}\t${clean}") catch {
+        std.sys.IoError { .. } => return .None
+    }
+    parse_compact_line(resp)
+}

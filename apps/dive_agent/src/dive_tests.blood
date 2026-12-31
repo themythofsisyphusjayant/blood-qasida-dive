@@ -63,6 +63,15 @@ test "agenda handles nested interrupts, drop previous, and scratch resume" {
     assert res.state == "active"
 }
 
+fn precompact_local(mut sess: DiveSession, line: str) -> bool {
+    let code = maybe_precompact_core(mut sess, line)
+    if code == 0 {
+        return false
+    }
+    compaction_apply(mut sess, code, compact_local(compaction_input(sess, code, line), 480))
+    true
+}
+
 test "pre-compaction triggers at turn 7 and rolls over at turn 10" {
     let cfg = dive_core.DiveConfig {
         qasida_bin: "build/qasida_core",
@@ -78,17 +87,26 @@ test "pre-compaction triggers at turn 7 and rolls over at turn 10" {
         trace_path: "/tmp/dive_test_trace.jsonl",
     }
     let sess = new_session(cfg)
-    for i in 1..=6 {
-        let hit = maybe_precompact(mut sess, "step ${i}")
+    assert precompact_local(mut sess, "reply:Noted, remember codename is Kavya-7") == false
+    for i in 2..=6 {
+        let hit = precompact_local(mut sess, "step ${i}")
         assert !hit
     }
-    assert maybe_precompact(mut sess, "step 7")
+    assert precompact_local(mut sess, "step 7")
     assert sess.precompact_count == 1
-    assert !maybe_precompact(mut sess, "step 8")
-    assert !maybe_precompact(mut sess, "step 9")
-    assert maybe_precompact(mut sess, "step 10")
+    // Summary is pre-computed at 70%, before rollover needs it.
+    assert sess.pending_summary.contains("Kavya-7")
+    assert !precompact_local(mut sess, "step 8")
+    assert !precompact_local(mut sess, "step 9")
+    assert precompact_local(mut sess, "step 10")
     assert sess.turn_in_window == 0
-    assert sess.context_summary.starts_with("rolled#1")
+    assert sess.pending_summary.is_empty()
+    // Recall: early fact and latest line survive the rollover,
+    // middle filler is compacted away, prompt stays bounded.
+    assert sess.context_summary.contains("Kavya-7")
+    assert sess.context_summary.contains("step 10")
+    assert !sess.context_summary.contains("step 4;")
+    assert sess.context_summary.len() <= 480
 }
 
 test "consent gate blocks high-risk live actions unless approved" {
@@ -305,4 +323,40 @@ test "pointer context parses A11Y_AT and withholds password label (slice 3)" {
         elem_state: "found", role: "push button", label: "Save changes", rect: "80,40,120,32",
     }
     assert format_pointer_context_raw(btn).contains("label=\"Save changes\"")
+}
+
+test "warm keeper resumes cli sessions and captures ids (slice 4)" {
+    let cold = keeper_args("claude", "", "goal")
+    assert cold[0] == "-p" && cold[2] == "--output-format"
+    let warm = keeper_args("claude", "sess-123", "goal")
+    assert warm[2] == "--resume" && warm[3] == "sess-123"
+
+    let codex_cold = keeper_args("codex", "", "goal")
+    assert codex_cold[0] == "exec" && codex_cold[1] == "--json"
+    let codex_warm = keeper_args("codex", "thr_9", "goal")
+    assert codex_warm[1] == "resume" && codex_warm[2] == "thr_9"
+
+    let oc_warm = keeper_args("opencode", "ses_42", "goal")
+    assert oc_warm[1] == "--session" && oc_warm[2] == "ses_42"
+
+    assert keeper_extract_session_id("{\"session_id\":\"abc-123\",\"result\":\"hi\"}") == "abc-123"
+    assert keeper_extract_session_id("{\"type\":\"thread.started\",\"thread_id\":\"thr_77\"}") == "thr_77"
+    assert keeper_extract_session_id("{\"sessionID\":\"ses_42\"}") == "ses_42"
+    assert keeper_extract_session_id("no id here") == ""
+    // Hostile/short ids never become argv values.
+    assert keeper_extract_session_id("{\"session_id\":\"a;rm\"}") == ""
+
+    // JSON-wrapped ACTION still parses for dispatch.
+    let act = parse_action_text("{\"result\":\"ACTION: open_url https://www.youtube.com\"}")
+    assert act.kind == "open_url"
+    assert act.value == "https://www.youtube.com"
+}
+
+test "compact fallback keeps early fact and recent lines (slice 4)" {
+    let ctx = "reply:remember codename is Kavya-7; reply:a; reply:b; reply:c; reply:d; reply:e; reply:f; reply:g; reply:h; reply:last"
+    let sum = compact_local(ctx, 480)
+    assert sum.contains("Kavya-7")
+    assert sum.contains("reply:last")
+    assert !sum.contains("reply:c;")
+    assert compact_local(ctx, 120).len() <= 120
 }

@@ -310,4 +310,41 @@ echo "$WAKE_FILE2_OUT"
 echo "$WAKE_FILE2_OUT" | grep -q "agent-ran: run --live open terminal"
 echo "wake word gate (stream + one-shot): OK"
 
+echo "=== 16. warm provider sessions + pre-compaction (parity slice 4) ==="
+# Qasida summariser: early fact + recent line survive, secret does not.
+COMPACT_OUT="$("$QCORE" compact 480 "reply:remember codename is Kavya-7; reply:a; reply:b; reply:c; reply:d; reply:e; reply:password=hunter2; reply:g; reply:h; reply:last")"
+echo "$COMPACT_OUT"
+echo "$COMPACT_OUT" | grep -q "Kavya-7"
+echo "$COMPACT_OUT" | grep -q "reply:last"
+if echo "$COMPACT_OUT" | grep -q "hunter2"; then echo "FAIL: secret persisted into summary"; exit 1; fi
+
+# Warm CLI keeper: stub claude returns a session id on turn 1; turn 2
+# must resume that exact session instead of cold-starting.
+SDIR="$TMPDIR/warm"; mkdir -p "$SDIR"
+cat > "$SDIR/claude" <<STUB
+#!/bin/sh
+echo "\$*" >> "$SDIR/argv.log"
+echo '{"type":"result","result":"ACTION: open_url https://www.youtube.com","session_id":"sess-123"}'
+STUB
+chmod +x "$SDIR/claude"
+WARM_CLI_OUT="$(printf 'open example site please\nopen example site again please\nsession\nquit\n' | DIVE_PROVIDER_BIN="$SDIR/claude" "$DIVE" repl --provider claude)"
+echo "$WARM_CLI_OUT"
+echo "$WARM_CLI_OUT" | grep -q "session=sess-123"
+echo "$WARM_CLI_OUT" | grep -q "resumes=1"
+echo "$WARM_CLI_OUT" | grep -q "cold_starts=1"
+grep -q -- "--output-format json" "$SDIR/argv.log"
+grep -q -- "--resume sess-123" "$SDIR/argv.log"
+[ "$(grep -c -- "--resume sess-123" "$SDIR/argv.log")" -eq 1 ]
+echo "warm cli session captured + resumed: OK"
+
+# Acceptance: 11 warm turns, fact planted turn 1, pre-compaction at
+# turn 7, rollover at turn 10, recall + latency checked turn 11.
+WARM_OUT="$("$DIVE" warm-bench)"
+echo "$WARM_OUT"
+echo "$WARM_OUT" | grep -q "WARM_TURN turn=11"
+echo "$WARM_OUT" | grep -q "recall=true"
+echo "$WARM_OUT" | grep -q "within_20pct_plus_slack=true"
+echo "$WARM_OUT" | grep -q "resumes=10"
+echo "warm sessions + pre-compaction recall: OK"
+
 echo "=== ALL HYBRID CHECKS PASSED ==="
