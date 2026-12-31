@@ -139,3 +139,15 @@ test "provider presets resolve fast endpoints and local ollama without key" {
     assert act.kind == "window_op"
     assert act.value == "snap_left"
 }
+
+test "word steerer emits snap and focus immediately on 2 words" {
+    let st = new_steerer(3)
+    let e1 = steerer_push_partial(mut st, "snap left")
+    assert e1.kind == "partial"
+    assert e1.delta == "snap left"
+
+    let st2 = new_steerer(3)
+    let e2 = steerer_push_partial(mut st2, "focus editor")
+    assert e2.kind == "partial"
+    assert e2.delta == "focus editor"
+}

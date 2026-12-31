@@ -1,8 +1,19 @@
 namespace dive_agent
 
-// Live MIT-SHM X11 watch-and-settle loop + AT-SPI2 accessibility bridge.
-// Invokes tiny native helpers (`dive_grab` and `dive_a11y`) via safe argv only,
-// keeping `dive_agent` 100% pure Blood `std` with zero external Blood deps.
+// Live MIT-SHM X11 watch-and-settle loop powered by persistent `GrabWorker`
+// (`dive_grab --serve`) + persistent `QasidaWorker` (`qasida_core serve`), plus
+// AT-SPI2 accessibility bridge. Zero external Blood deps.
+@derive(Copy)
+pub struct SettleSummary {
+    pub ok: bool
+    pub settled: bool
+    pub steps: u64
+    pub saw_change: bool
+    pub last_grab_us: u64
+    pub last_qasida_us: u64
+    pub total_us: u64
+}
+
 pub fn resolve_helper(env_name: str, local_rel: str, bin_name: str) -> str needs { std.sys.Env, std.sys.Fs } {
     let from_env = std.sys.Env.var(env_name) ?? ""
     if !from_env.is_empty() {
@@ -17,97 +28,188 @@ pub fn resolve_helper(env_name: str, local_rel: str, bin_name: str) -> str needs
     bin_name.clone()
 }
 
-fn grab_parse_field(out: str, prefix: str, fallback: str) -> str {
-    for tok in dive_core.split_words(out) {
-        if tok.starts_with(prefix) {
-            return tok[prefix.len()..tok.len()].clone()
-        }
-    }
-    fallback.clone()
-}
-
-pub fn run_live_watch(cfg: dive_core.DiveConfig, max_frames: u64, interval_ms: u64, calm_needed: u64) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let grab_bin = resolve_helper("DIVE_GRAB_BIN", "build/dive_grab", "dive_grab")
+pub fn settle_with_workers(mut grabber: dive_core.GrabWorker, mut worker: dive_core.QasidaWorker, max_frames: u64, interval_ms: u64, calm_needed: u64, verbose: bool) -> SettleSummary needs { std.sys.Clock, std.sys.Stdio } {
+    let t0 = std.sys.Clock.now()
     let frames = if max_frames == 0 { 6 } else { max_frames }
     let calm_req = if calm_needed == 0 { 2 } else { calm_needed }
     let frame_a = "/tmp/dive_watch_a.pgm"
     let frame_b = "/tmp/dive_watch_b.pgm"
 
-    let (ok0, meta0) = run_argv(grab_bin, ["--meta", frame_a.clone()])
-    if !ok0 {
-        println_out("WATCH_UNAVAILABLE (${meta0} — is DISPLAY set and dive_grab built?)")
+    let g0 = dive_core.grabber_frame(mut grabber, frame_a)
+    if !g0.ok {
+        return SettleSummary { ok: false, settled: false, steps: 0, saw_change: false, last_grab_us: 0, last_qasida_us: 0, total_us: elapsed_us_since(t0) }
+    }
+    if verbose {
+        println_out("WATCH_START mode=${g0.mode}-warm frames=${frames} interval_ms=${interval_ms} calm_needed=${calm_req} seed_grab_us=${g0.grab_us} win=${g0.win}")
+    }
+
+    let prev_path = frame_a
+    let curr_path = frame_b
+    let cur_win = g0.win.clone()
+    let calm: u64 = 0
+    let saw_change = false
+    let last_grab_us = g0.grab_us
+    let last_qasida_us: u64 = 0
+    let settled = false
+    let steps_done: u64 = 0
+
+    for step in 1..=frames {
+        steps_done = step
+        if interval_ms > 0 {
+            std.sys.Clock.sleep(std.time.millis(interval_ms.to_i64()))
+        }
+        let g = dive_core.grabber_frame(mut grabber, curr_path)
+        if !g.ok {
+            if verbose {
+                println_out("WATCH_STEP step=${step} error=grab_failed")
+            }
+            break
+        }
+        last_grab_us = g.grab_us
+        let pair = dive_core.CvFramePair {
+            prev_path: prev_path.clone(),
+            curr_path: curr_path.clone(),
+            prev_win: cur_win.clone(),
+            curr_win: g.win.clone(),
+        }
+        let d_opt = dive_core.worker_cv_diff(mut worker, pair)
+        match d_opt {
+            .Some(d) => {
+                last_qasida_us = d.elapsed_us
+                if !d.changed && !d.window_switched {
+                    calm += 1
+                } else {
+                    calm = 0
+                    saw_change = true
+                }
+                if verbose {
+                    println_out("WATCH_STEP step=${step} grab_us=${g.grab_us} qasida_us=${d.elapsed_us} changed=${d.changed} win_switch=${d.window_switched} tiles=${d.changed_tiles}/48 g_mad=${d.global_mad_milli} calm=${calm}/${calm_req} bbox=${d.bbox}")
+                }
+                if calm >= calm_req {
+                    if verbose {
+                        println_out("WATCH_SETTLED step=${step} calm=${calm}/${calm_req}")
+                    }
+                    settled = true
+                    break
+                }
+            }
+            .None => {
+                if verbose {
+                    println_out("WATCH_STEP step=${step} cv_error=worker_diff_failed")
+                }
+            }
+        }
+        let tmp = prev_path.clone()
+        prev_path = curr_path.clone()
+        curr_path = tmp
+        cur_win = g.win.clone()
+    }
+
+    if verbose && !settled {
+        println_out("WATCH_DONE settled=false calm=${calm}/${calm_req}")
+    }
+    SettleSummary {
+        ok: true,
+        settled: settled,
+        steps: steps_done,
+        saw_change: saw_change,
+        last_grab_us: last_grab_us,
+        last_qasida_us: last_qasida_us,
+        total_us: elapsed_us_since(t0),
+    }
+}
+
+pub fn run_live_watch(cfg: dive_core.DiveConfig, max_frames: u64, interval_ms: u64, calm_needed: u64) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let grab_bin = resolve_helper("DIVE_GRAB_BIN", "build/dive_grab", "dive_grab")
+    let grabber = dive_core.grabber_spawn(grab_bin) catch {
+        std.sys.IoError { .. } => {
+            println_out("WATCH_UNAVAILABLE (failed to spawn ${grab_bin} --serve; is DISPLAY set?)")
+            return false
+        }
+    }
+    if !dive_core.grabber_ping(mut grabber) {
+        dive_core.grabber_close(move grabber)
+        println_out("WATCH_UNAVAILABLE (${grab_bin} --serve did not respond to PING; is DISPLAY set?)")
         return false
     }
-    let prev_win = grab_parse_field(meta0, "win=", "0")
-    let grab0_us = grab_parse_field(meta0, "grab_us=", "0")
-    let mode = grab_parse_field(meta0, "mode=", "xshm")
 
     let worker = dive_core.worker_spawn(cfg.qasida_bin) catch {
         std.sys.IoError { .. } => {
+            dive_core.grabber_close(move grabber)
             println_out("WATCH_ERROR failed to start persistent qasida_core serve worker")
             return false
         }
     }
     if !dive_core.worker_ping(mut worker) {
         dive_core.worker_close(move worker)
+        dive_core.grabber_close(move grabber)
         println_out("WATCH_ERROR qasida_core worker did not respond to PING")
         return false
     }
 
-    println_out("WATCH_START mode=${mode} frames=${frames} interval_ms=${interval_ms} calm_needed=${calm_req} seed_grab_us=${grab0_us} win=${prev_win}")
-    let prev_path = frame_a
-    let curr_path = frame_b
-    let cur_win = prev_win
-    let calm: u64 = 0
-    let settled = false
-
-    for step in 1..=frames {
-        if interval_ms > 0 {
-            std.sys.Clock.sleep(std.time.millis(interval_ms.to_i64()))
-        }
-        let (okg, metag) = run_argv(grab_bin, ["--meta", curr_path.clone()])
-        if !okg {
-            println_out("WATCH_STEP step=${step} error=${metag}")
-            break
-        }
-        let grab_us = grab_parse_field(metag, "grab_us=", "0")
-        let next_win = grab_parse_field(metag, "win=", cur_win)
-        let pair = dive_core.CvFramePair {
-            prev_path: prev_path.clone(),
-            curr_path: curr_path.clone(),
-            prev_win: cur_win.clone(),
-            curr_win: next_win.clone(),
-        }
-        let d_opt = dive_core.worker_cv_diff(mut worker, pair)
-        match d_opt {
-            .Some(d) => {
-                if !d.changed && !d.window_switched {
-                    calm += 1
-                } else {
-                    calm = 0
-                }
-                println_out("WATCH_STEP step=${step} grab_us=${grab_us} qasida_us=${d.elapsed_us} changed=${d.changed} win_switch=${d.window_switched} tiles=${d.changed_tiles}/48 g_mad=${d.global_mad_milli} calm=${calm}/${calm_req} bbox=${d.bbox}")
-                if calm >= calm_req {
-                    println_out("WATCH_SETTLED step=${step} calm=${calm}/${calm_req}")
-                    settled = true
-                    break
-                }
-            }
-            .None => {
-                println_out("WATCH_STEP step=${step} cv_error=worker_diff_failed")
-            }
-        }
-        let tmp = prev_path.clone()
-        prev_path = curr_path.clone()
-        curr_path = tmp
-        cur_win = next_win.clone()
-    }
-
+    let sum = settle_with_workers(mut grabber, mut worker, max_frames, interval_ms, calm_needed, true)
     dive_core.worker_close(move worker)
-    if !settled {
-        println_out("WATCH_DONE settled=false calm=${calm}/${calm_req}")
+    dive_core.grabber_close(move grabber)
+    sum.settled
+}
+
+pub fn run_auto_settle_brief(cfg: dive_core.DiveConfig, mut worker: dive_core.QasidaWorker) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let grab_bin = resolve_helper("DIVE_GRAB_BIN", "build/dive_grab", "dive_grab")
+    let grabber = dive_core.grabber_spawn(grab_bin) catch {
+        std.sys.IoError { .. } => return ""
     }
-    settled
+    if !dive_core.grabber_ping(mut grabber) {
+        dive_core.grabber_close(move grabber)
+        return ""
+    }
+    let sum = settle_with_workers(mut grabber, mut worker, 5, 45, cfg.settle_calm_frames, false)
+    dive_core.grabber_close(move grabber)
+    if !sum.ok {
+        return ""
+    }
+    " [settle=${if sum.settled { "ok" } else { "pending" }} steps=${sum.steps} change=${sum.saw_change} grab_us=${sum.last_grab_us} qasida_us=${sum.last_qasida_us}]"
+}
+
+pub fn run_grab_ipc_bench(iters: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let n = if iters == 0 { 15 } else { iters }
+    let grab_bin = resolve_helper("DIVE_GRAB_BIN", "build/dive_grab", "dive_grab")
+    let tmp = "/tmp/dive_bench_grab.pgm"
+
+    // 1. Spawn-per-frame baseline
+    let t0 = std.sys.Clock.now()
+    for i in 0..n {
+        let _ = run_argv(grab_bin, ["--meta", tmp.clone()])
+        let _ = i
+    }
+    let spawn_us = elapsed_us_since(t0)
+    let spawn_avg = spawn_us / n
+
+    // 2. Persistent MIT-SHM daemon (`dive_grab --serve`)
+    let g = dive_core.grabber_spawn(grab_bin) catch {
+        std.sys.IoError { .. } => {
+            println_out("GRAB_SERVE_BENCH unavailable (no DISPLAY)")
+            return
+        }
+    }
+    if !dive_core.grabber_ping(mut g) {
+        dive_core.grabber_close(move g)
+        println_out("GRAB_SERVE_BENCH unavailable (PING failed)")
+        return
+    }
+    let t1 = std.sys.Clock.now()
+    for i in 0..n {
+        let _ = dive_core.grabber_frame(mut g, tmp)
+        let _ = i
+    }
+    let warm_us = elapsed_us_since(t1)
+    let warm_avg = warm_us / n
+    dive_core.grabber_close(move g)
+
+    let sp_x10 = if warm_avg > 0 { (spawn_avg * 10) / warm_avg } else { 0 }
+    println_out("GRAB_SERVE_BENCH iters=${n}")
+    println_out("  spawn_per_frame : total=${spawn_us} us  avg=${spawn_avg} us/frame")
+    println_out("  warm_xshm_serve : total=${warm_us} us  avg=${warm_avg} us/frame")
+    println_out("  speedup         : ${sp_x10 / 10}.${sp_x10 % 10}x faster via persistent MIT-SHM GrabWorker")
 }
 
 pub fn run_a11y_list(limit: u64) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {

@@ -34,6 +34,7 @@ typedef struct {
     GtkWidget *output;
     GtkWidget *live_chk;
     GtkWidget *yes_chk;
+    GtkWidget *verify_chk;
     GtkWidget *prov_combo;
     GtkWidget *meta_lbl;
     GtkWidget *stage_route;
@@ -416,8 +417,9 @@ static void update_timeline_from_output(DiveNotchCtx *ctx, const char *body, gbo
 
     if (extract_tag_us(body, "grab_us=", gbuf, sizeof(gbuf)) && extract_tag_us(body, "qasida_us=", qbuf, sizeof(qbuf))) {
         snprintf(lbl, sizeof(lbl), "WATCH %s+%sus", gbuf, qbuf);
-        set_stage_badge(ctx->stage_watch, lbl, strstr(body, "WATCH_SETTLED") ? "stage-ok" : "stage-idle");
-    } else if (strstr(body, "WATCH_SETTLED")) {
+        gboolean settled = (strstr(body, "WATCH_SETTLED") != NULL) || (strstr(body, "settle=ok") != NULL);
+        set_stage_badge(ctx->stage_watch, lbl, settled ? "stage-ok" : "stage-idle");
+    } else if (strstr(body, "WATCH_SETTLED") || strstr(body, "settle=ok")) {
         set_stage_badge(ctx->stage_watch, "WATCH settled", "stage-ok");
     } else {
         set_stage_badge(ctx->stage_watch, "WATCH ready", "stage-idle");
@@ -606,12 +608,13 @@ static void on_entry_activate(GtkEntry *entry, gpointer data) {
 
     gboolean live = ctx->live_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->live_chk));
     gboolean yes = ctx->yes_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->yes_chk));
+    gboolean verify = ctx->verify_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->verify_chk));
     char *prov = ctx->prov_combo ? gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(ctx->prov_combo)) : NULL;
     const char *pname = (prov && prov[0]) ? prov : "mock";
 
     if (ctx->repl_alive) {
         char wire[1024];
-        snprintf(wire, sizeof(wire), "RUN\t%d\t%d\t%s\t%s", live ? 1 : 0, yes ? 1 : 0, pname, text);
+        snprintf(wire, sizeof(wire), "RUN\t%d\t%d\t%d\t%s\t%s", live ? 1 : 0, yes ? 1 : 0, verify ? 1 : 0, pname, text);
         if (send_repl_line(ctx, wire, live ? "Done" : "Dry-run", text, pname, live)) {
             if (prov) g_free(prov);
             return;
@@ -642,8 +645,9 @@ static void on_quick_cmd(GtkWidget *w, gpointer data) {
     const char *status = "Ready";
     const char *cap = "Done";
     if (strcmp(subcmd, "stop") == 0) { status = "Stopped"; cap = "Run stopped & agenda cleared"; }
-    else if (strcmp(subcmd, "doctor") == 0) { status = "Ready"; cap = "Blood + Qasida + MIT-SHM healthy"; }
-    else if (strcmp(subcmd, "watch") == 0) { status = "Watch"; cap = "Live MIT-SHM + Sobel CV settle"; }
+    else if (strcmp(subcmd, "doctor") == 0) { status = "Ready"; cap = "Blood + Qasida + warm MIT-SHM healthy"; }
+    else if (strcmp(subcmd, "watch") == 0) { status = "Watch"; cap = "Warm MIT-SHM + Sobel CV settle"; }
+    else if (strcmp(subcmd, "steer") == 0) { status = "Steer"; cap = "Streaming voice partial + barge-in"; }
     else if (strcmp(subcmd, "a11y") == 0) { status = "A11y"; cap = "AT-SPI2 semantic UI element tree"; }
     else if (strcmp(subcmd, "pointer") == 0) { status = "Pointer"; cap = "Captured cursor & window context"; }
     else if (strcmp(subcmd, "windows") == 0) { status = "Tree"; cap = "Updated X11 window snapshot"; }
@@ -666,7 +670,10 @@ static void on_quick_cmd(GtkWidget *w, gpointer data) {
         char *argv[] = { ctx->agent_bin, "run", "stop", NULL };
         run_agent_argv(ctx, argv, status, cap);
     } else if (strcmp(subcmd, "watch") == 0) {
-        char *argv[] = { ctx->agent_bin, "watch", "4", "60", "2", NULL };
+        char *argv[] = { ctx->agent_bin, "watch", "4", "50", "2", NULL };
+        run_agent_argv(ctx, argv, status, cap);
+    } else if (strcmp(subcmd, "steer") == 0) {
+        char *argv[] = { ctx->agent_bin, "steer-exec", "open | snap left | open downloads | stop", NULL };
         run_agent_argv(ctx, argv, status, cap);
     } else if (strcmp(subcmd, "a11y") == 0) {
         char *argv[] = { ctx->agent_bin, "a11y", "25", NULL };
@@ -742,7 +749,7 @@ void dgtk_launch_notch(
     if (!ctx) return;
     ctx->agent_bin = dup_slice(agent_ptr, agent_len);
     ctx->collapsed_w = 500;
-    ctx->expanded_w = 680;
+    ctx->expanded_w = 840;
     ctx->repl_in_fd = -1;
     ctx->repl_out_fp = NULL;
     ctx->repl_alive = FALSE;
@@ -860,12 +867,16 @@ void dgtk_launch_notch(
     gtk_style_context_add_class(gtk_widget_get_style_context(yes_chk), "dive-chk");
     gtk_box_pack_start(GTK_BOX(ctrl), yes_chk, FALSE, FALSE, 0);
 
+    GtkWidget *verify_chk = gtk_check_button_new_with_label("Verify");
+    gtk_style_context_add_class(gtk_widget_get_style_context(verify_chk), "dive-chk");
+    gtk_box_pack_start(GTK_BOX(ctrl), verify_chk, FALSE, FALSE, 0);
+
     GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_box_pack_start(GTK_BOX(ctrl), spacer, TRUE, TRUE, 0);
 
-    const char *btns[] = { "Watch", "A11y", "Windows", "Pointer", "Doctor", "Bench", "Trace" };
-    const char *cmds[] = { "watch", "a11y", "windows", "pointer", "doctor", "bench", "trace" };
-    for (int i = 0; i < 7; i++) {
+    const char *btns[] = { "Watch", "Steer", "A11y", "Windows", "Pointer", "Doctor", "Bench", "Trace" };
+    const char *cmds[] = { "watch", "steer", "a11y", "windows", "pointer", "doctor", "bench", "trace" };
+    for (int i = 0; i < 8; i++) {
         GtkWidget *b = gtk_button_new_with_label(btns[i]);
         gtk_style_context_add_class(gtk_widget_get_style_context(b), "dive-chip");
         g_signal_connect(b, "clicked", G_CALLBACK(on_quick_cmd), (gpointer)cmds[i]);
@@ -920,7 +931,7 @@ void dgtk_launch_notch(
     gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(tv), 8);
     gtk_container_add(GTK_CONTAINER(scroll), tv);
 
-    GtkWidget *meta = gtk_label_new("session=starting  ·  36 µs warm IPC  ·  MIT-SHM 2.2 ms  ·  Untrusted<T> enforced  ·  v0.5.0");
+    GtkWidget *meta = gtk_label_new("session=starting  ·  35 µs QasidaWorker  ·  warm MIT-SHM --serve  ·  Untrusted<T>  ·  v0.6.0");
     gtk_style_context_add_class(gtk_widget_get_style_context(meta), "dive-meta");
     gtk_label_set_xalign(GTK_LABEL(meta), 0.0f);
     gtk_box_pack_start(GTK_BOX(body), meta, FALSE, FALSE, 0);
@@ -938,6 +949,7 @@ void dgtk_launch_notch(
     ctx->output = tv;
     ctx->live_chk = live_chk;
     ctx->yes_chk = yes_chk;
+    ctx->verify_chk = verify_chk;
     ctx->prov_combo = prov_combo;
     ctx->meta_lbl = meta;
     ctx->stage_route = st_route;
@@ -948,9 +960,9 @@ void dgtk_launch_notch(
     ctx->mode = mode;
 
     if (mode != 3 && start_repl_worker(ctx)) {
-        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=warm  ·  36 µs QasidaWorker  ·  MIT-SHM 2.2 ms  ·  Untrusted<T> enforced  ·  v0.5.0");
+        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=warm  ·  35 µs QasidaWorker  ·  warm MIT-SHM --serve  ·  Untrusted<T>  ·  v0.6.0");
     } else if (mode != 3) {
-        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=spawn-fallback  ·  provider=mock  ·  Untrusted<T> enforced  ·  v0.5.0");
+        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=spawn-fallback  ·  provider=mock  ·  Untrusted<T> enforced  ·  v0.6.0");
     }
 
     if (init_out && init_out[0]) set_output_text(ctx, init_out);

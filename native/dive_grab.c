@@ -188,19 +188,73 @@ static int write_p5(const char *path, const uint8_t *buf) {
     return (wrote == OUT_W * OUT_H) ? 0 : -1;
 }
 
+static int run_serve_loop(GrabCtx *ctx) {
+    uint8_t gray[OUT_W * OUT_H];
+    char line[1024];
+    int empty_streak = 0;
+    while (fgets(line, sizeof(line), stdin) != NULL) {
+        size_t len = strlen(line);
+        while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+            line[--len] = '\0';
+        }
+        if (len == 0) {
+            if (++empty_streak >= 4) break;
+            continue;
+        }
+        empty_streak = 0;
+        if (strcmp(line, "QUIT") == 0) {
+            printf("BYE\n");
+            fflush(stdout);
+            return 0;
+        }
+        if (strcmp(line, "PING") == 0) {
+            printf("PONG\n");
+            fflush(stdout);
+            continue;
+        }
+        if (strncmp(line, "GRAB\t", 5) == 0) {
+            const char *path = line + 5;
+            if (!path[0]) path = "/tmp/dive_frame.pgm";
+            uint64_t dt = 0;
+            unsigned long wid = 0;
+            if (grab_frame_p5(ctx, gray, &dt, &wid) != 0) {
+                printf("ERR\tcapture_failed\n");
+                fflush(stdout);
+                continue;
+            }
+            if (write_p5(path, gray) != 0) {
+                printf("ERR\twrite_failed\n");
+                fflush(stdout);
+                continue;
+            }
+            printf("GRAB_OK\tmode=%s\tpath=%s\twin=%lu\tgrab_us=%llu\n",
+                   ctx->use_shm ? "xshm" : "xgetimage",
+                   path, wid, (unsigned long long)dt);
+            fflush(stdout);
+            continue;
+        }
+        printf("ERR\tunknown_op\n");
+        fflush(stdout);
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *out_path = NULL;
     int meta = 0;
     int bench_n = 0;
+    int serve = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--meta") == 0) {
             meta = 1;
+        } else if (strcmp(argv[i], "--serve") == 0) {
+            serve = 1;
         } else if (strcmp(argv[i], "--bench") == 0 && i + 1 < argc) {
             bench_n = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("dive_grab — Zero-disk MIT-SHM X11 root capture -> 96x54 P5 PGM\n");
-            printf("Usage: dive_grab [--meta] <out.pgm|-> | dive_grab --bench <N>\n");
+            printf("Usage: dive_grab [--meta] <out.pgm|-> | dive_grab --serve | dive_grab --bench <N>\n");
             return 0;
         } else {
             out_path = argv[i];
@@ -224,6 +278,13 @@ int main(int argc, char **argv) {
     ctx.w = attrs.width;
     ctx.h = attrs.height;
     init_shm(&ctx);
+
+    if (serve) {
+        int rc = run_serve_loop(&ctx);
+        free_shm(&ctx);
+        XCloseDisplay(ctx.dpy);
+        return rc;
+    }
 
     uint8_t gray[OUT_W * OUT_H];
     if (bench_n > 0) {

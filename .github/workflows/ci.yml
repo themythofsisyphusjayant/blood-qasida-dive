@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Install system tools & GTK3/X11/AT-SPI2 headers
         run: |
@@ -54,19 +54,20 @@ jobs:
           chmod +x scripts/verify.sh scripts/voice_stream.sh packaging/build-deb.sh
           ./scripts/verify.sh
           printf 'snap left\nopen downloads\nfocus editor\nquit\n' | ./build/dive_agent repl
+          ./build/dive_agent steer-exec "open | snap left | open downloads | stop"
           ./build/dive_agent bench 40
 
       - name: Build .deb package
         run: |
-          ./packaging/build-deb.sh 0.5.0
+          ./packaging/build-deb.sh 0.6.0
           tar -czf dist/blood-qasida-dive-linux-x86_64.tar.gz \
             build/ scripts/ docs/ README.md SETUP_GUIDE.md SECURITY_NOTE.md CONTRIBUTING.md LICENSE
 
       - name: Upload built artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: blood-qasida-dive-linux-x86_64
           path: |
             build/
-            dist/blood-qasida-dive_0.5.0_amd64.deb
+            dist/blood-qasida-dive_0.6.0_amd64.deb
             dist/blood-qasida-dive-linux-x86_64.tar.gz

@@ -234,3 +234,34 @@ pub fn get_pointer_context() -> PointerContext needs { std.sys.Process } {
         window_title: wtitle,
     }
 }
+
+pub fn glide_pointer(target_x: i64, target_y: i64, steps: u64) -> DispatchResult needs { std.sys.Clock, std.sys.Process } {
+    let cur = get_pointer_context()
+    if !cur.ok {
+        return DispatchResult { ok: false, message: "glide failed: pointer context unavailable" }
+    }
+    let sx = (std.num.parse_u64(cur.x) catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }).to_i64()
+    let sy = (std.num.parse_u64(cur.y) catch {
+        std.Malformed { .. } => 0
+        std.Overflow { .. } => 0
+    }).to_i64()
+    let n = if steps == 0 { 10 } else if steps > 40 { 40 } else { steps }
+    let ni = n.to_i64()
+    for i in 1..=n {
+        let ii = i.to_i64()
+        // Smoothstep-ish integer ease-out: t*(2 - t) scaled by 1000
+        let t_m = (ii * 1000) / ni
+        let ease_m = (t_m * (2000 - t_m)) / 1000
+        let nx = sx + ((target_x - sx) * ease_m) / 1000
+        let ny = sy + ((target_y - sy) * ease_m) / 1000
+        let (ok, err) = run_argv("xdotool", ["mousemove", "${nx}", "${ny}"])
+        if !ok {
+            return DispatchResult { ok: false, message: "glide mousemove failed: ${err}" }
+        }
+        std.sys.Clock.sleep(std.time.millis(8))
+    }
+    DispatchResult { ok: true, message: "glided cursor (${sx},${sy}) -> (${target_x},${target_y}) in ${n} steps" }
+}

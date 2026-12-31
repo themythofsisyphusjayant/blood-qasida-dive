@@ -76,7 +76,7 @@ pub fn steerer_push_partial(mut st: WordSteerer, transcript: str) -> dive_core.S
 
     // Immediate emission for crisp 2-word commands like "open downloads" / "scroll down"
     let fast_two = !st.has_started && count == 2
-        && (words[0] == "open" || words[0] == "launch" || words[0] == "scroll" || words[0] == "volume" || words[0] == "workspace" || words[0] == "scratch" || words[0] == "close")
+        && (words[0] == "open" || words[0] == "launch" || words[0] == "scroll" || words[0] == "volume" || words[0] == "workspace" || words[0] == "scratch" || words[0] == "close" || words[0] == "snap" || words[0] == "focus")
 
     if fast_two || (count >= st.last_emitted_count + st.stride) {
         let delta = dive_core.join_words(words.view_of(), st.last_emitted_count)

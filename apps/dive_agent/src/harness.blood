@@ -17,6 +17,7 @@ pub struct DiveSession {
     pub held: bool
     pub precompact_count: u64
     pub auto_approve: bool
+    pub verify_after_act: bool
 }
 
 pub fn new_session(cfg: dive_core.DiveConfig) -> DiveSession {
@@ -31,6 +32,7 @@ pub fn new_session(cfg: dive_core.DiveConfig) -> DiveSession {
         held: false,
         precompact_count: 0,
         auto_approve: false,
+        verify_after_act: false,
     }
 }
 
@@ -243,9 +245,14 @@ pub fn execute_utterance_warm(mut sess: DiveSession, mut worker: dive_core.Qasid
         let t_tool = std.sys.Clock.now()
         let res = dispatch_endorsed(verdict.kind, verdict.value, sess.cfg.dry_run)
         let tool_us = elapsed_us_since(t_tool)
+        let settle_note = if sess.verify_after_act && !sess.cfg.dry_run && res.ok {
+            run_auto_settle_brief(sess.cfg, mut worker)
+        } else {
+            ""
+        }
         let compacted = maybe_precompact(mut sess, "${verdict.kind}=${verdict.value}")
         append_trace(sess.cfg.trace_path, dive_core.TraceEvent { ts_ms: ts_ms, revision: rev, stage: "warm-exec", summary: res.message.clone(), qasida_us: qasida_us, tool_us: tool_us, model_us: 0, ok: res.ok })
-        return StepOutput { ok: res.ok, source: "qasida-warm", action: "${verdict.kind}:${verdict.value}", message: "${res.message} [route=${route_us}us val=${val_us}us tool=${tool_us}us qasida=${qasida_us}us]", compacted: compacted }
+        return StepOutput { ok: res.ok, source: "qasida-warm", action: "${verdict.kind}:${verdict.value}", message: "${res.message} [route=${route_us}us val=${val_us}us tool=${tool_us}us qasida=${qasida_us}us]${settle_note}", compacted: compacted }
     }
 
     // Fallback to planner for multi-step commands

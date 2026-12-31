@@ -117,17 +117,23 @@ echo "=== 7. Pointer context (best-effort on headless DISPLAY) ==="
 echo "=== 8. v0.3.0 persistent worker IPC bench ==="
 "$DIVE" bench 20
 
-echo "=== 9. v0.5.0 providers, framed warm REPL, a11y, and MIT-SHM watch ==="
+echo "=== 9. v0.6.0 providers, framed warm REPL, steer-exec, warm MIT-SHM grab-bench & watch ==="
 "$DIVE" providers | grep -q "cerebras"
 "$DIVE" providers | grep -q "ollama"
-FRAMED_OUT="$(printf 'RUN\t0\t0\tmock\topen downloads\nCMD\tproviders\nquit\n' | "$DIVE" repl --framed)"
+FRAMED_OUT="$(printf 'RUN\t0\t0\t1\tmock\topen downloads\nCMD\tsteer\nCMD\tproviders\nquit\n' | "$DIVE" repl --framed)"
 echo "$FRAMED_OUT" | grep -q "READY"
 echo "$FRAMED_OUT" | grep -q "END_REPLY"
 echo "$FRAMED_OUT" | grep -q "route="
-echo "$FRAMED_OUT" | grep -q "val="
-echo "framed warm REPL: OK"
+echo "$FRAMED_OUT" | grep -q "BARGE-IN"
+echo "framed warm REPL (6-col + steer): OK"
+STEER_OUT="$("$DIVE" steer-exec "open | snap left | open downloads | stop")"
+echo "$STEER_OUT"
+echo "$STEER_OUT" | grep -q "prepare"
+echo "$STEER_OUT" | grep -q "window_op:snap_left"
+echo "$STEER_OUT" | grep -q "BARGE-IN"
 if [ -n "${DISPLAY:-}" ] && [ -x "$ROOT/build/dive_grab" ]; then
-    "$ROOT/build/dive_grab" --bench 10
+    "$DIVE" grab-bench 12
+    "$DIVE" glide 640 512 6 || true
     "$DIVE" watch 4 40 2
     "$DIVE" a11y 10 || true
 fi

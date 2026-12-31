@@ -1,0 +1,118 @@
+namespace dive_core
+
+// Persistent stdio client for `dive_grab --serve` using Blood's linear
+// `std.sys.IoChild` pipes (`std.sys.spawn_io`).
+// Keeps X11 Display + MIT-SHM segment attached across frames, eliminating
+// per-frame fork/exec/XOpenDisplay/shmget/XShmAttach overhead.
+pub linear struct GrabWorker {
+    priv child: std.sys.IoChild
+    priv rx_buf: std.bytes.Bytes
+    priv pending: str
+}
+
+pub struct GrabResult {
+    pub ok: bool
+    pub mode: str
+    pub win: str
+    pub grab_us: u64
+}
+
+pub fn grabber_spawn(grab_bin: str) -> GrabWorker needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(grab_bin)
+    cmd.args = ["--serve"]
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Null,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts)?
+    GrabWorker {
+        child: child,
+        rx_buf: std.bytes.Bytes.new(),
+        pending: "",
+    }
+}
+
+pub fn grabber_request(mut w: GrabWorker, line: str) -> str needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let wire = "${line}\n"
+    w.child.write_all(std.bytes.of_str(wire).view_of())?
+    let timeout_ns: u64 = 3000000000
+    loop (tries: u64 = 0) {
+        if w.pending.contains("\n") {
+            let nl = w.pending.find("\n") catch {
+                NotFound { .. } => 0
+            }
+            let reply = w.pending[0..nl].trim().clone()
+            let rest = w.pending[(nl + 1)..w.pending.len()].clone()
+            w.pending = rest
+            return reply
+        }
+        if tries >= 64 {
+            return ""
+        }
+        w.rx_buf.clear()
+        let n = w.child.read_stdout_within(mut w.rx_buf, timeout_ns)?
+        if n == 0 {
+            let tail = w.pending.trim().clone()
+            w.pending = ""
+            return tail
+        }
+        let chunk = w.rx_buf.to_str() catch {
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("warn: non-UTF8 bytes from dive_grab worker")
+                ""
+            }
+        }
+        w.pending.push(chunk)
+        continue(tries + 1)
+    }
+}
+
+pub fn grabber_ping(mut w: GrabWorker) -> bool needs { std.sys.Stdio } {
+    let resp = grabber_request(mut w, "PING") catch {
+        std.sys.IoError { .. } => return false
+    }
+    resp == "PONG"
+}
+
+pub fn grabber_frame(mut w: GrabWorker, out_path: str) -> GrabResult needs { std.sys.Stdio } {
+    let clean = out_path.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let resp = grabber_request(mut w, "GRAB\t${clean}") catch {
+        std.sys.IoError { .. } => return GrabResult { ok: false, mode: "io_error", win: "0", grab_us: 0 }
+    }
+    if !resp.starts_with("GRAB_OK\t") {
+        return GrabResult { ok: false, mode: "err", win: "0", grab_us: 0 }
+    }
+    let mode = "xshm"
+    let win = "0"
+    let gus: u64 = 0
+    for tok in resp.split("\t") {
+        let t = tok.trim()
+        if t.starts_with("mode=") {
+            mode = parse_kv_str(t, "mode=", "xshm").clone()
+        } else if t.starts_with("win=") {
+            win = parse_kv_str(t, "win=", "0").clone()
+        } else if t.starts_with("grab_us=") {
+            gus = parse_kv_u64(t, "grab_us=", 0)
+        }
+    }
+    GrabResult { ok: true, mode: mode, win: win, grab_us: gus }
+}
+
+pub fn grabber_close(move w: GrabWorker) needs { std.sys.Process, std.sys.Stdio } {
+    let GrabWorker { child, rx_buf: _, pending: _ } = w
+    try {
+        child.write_all(std.bytes.of_str("QUIT\n").view_of())?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("warn: dive_grab worker already closed stdin")
+        }
+    }
+    child.close_stdin()
+    let _ = child.close() catch {
+        std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "" }
+    }
+}
