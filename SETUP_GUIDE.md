@@ -87,6 +87,14 @@ dive-voice --doctor          # verify mic recorder + whisper + model
 dive-voice --stream --live   # or tap mic in the notch / alt+shift+space
 ```
 
+Wake word **"Hey Dive"** is off by default: the mic is fully off until
+you tap mic, press the hotkey, or start `--stream`. Opt in with
+`dive-voice --wake --stream --live` (or `DIVE_WAKE=1`): transcripts are
+ignored until the phrase, a bare "Hey Dive" arms one command, and
+stop/hold/quiet always barge in. Point at a control and ask
+`dive_agent pointer-ask "what does this mean"` (or say it in voice):
+the element label reaches the planner only after Qasida redaction.
+
 Bind `dive-hotkey --voice` to `Alt+Shift+Space` in Xfce Keyboard settings
 for global voice steering (`Alt+Space` = toggle notch). If doctor says no
 recorder: `sudo apt install -y pipewire-bin pulseaudio-utils alsa-utils`,

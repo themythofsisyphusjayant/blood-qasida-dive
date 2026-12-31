@@ -98,6 +98,14 @@ pub fn worker_validate(mut w: QasidaWorker, kind: str, value: str) -> SafetyVerd
     parse_verdict_line(resp)
 }
 
+pub fn worker_redact(mut w: QasidaWorker, text: str) -> Option<str> needs { std.sys.Stdio } {
+    let clean = text.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let resp = worker_request(mut w, "REDACT\t${clean}") catch {
+        std.sys.IoError { .. } => return .None
+    }
+    parse_redacted_line(resp)
+}
+
 pub fn worker_cv_diff(mut w: QasidaWorker, pair: CvFramePair) -> Option<CvDelta> needs { std.sys.Stdio } {
     let req = "CVDIFF\t${pair.prev_path}\t${pair.curr_path}\t${pair.prev_win}\t${pair.curr_win}"
     let resp = worker_request(mut w, req) catch {

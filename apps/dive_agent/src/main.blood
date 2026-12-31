@@ -47,6 +47,8 @@ fn cmd_doctor(cfg: dive_core.DiveConfig) needs { std.sys.Env, std.sys.Fs, std.sy
     if !voice_ok || !whisper_ok || !model_ok || !recorder_ok {
         println_out("  voice_fix   : dive-voice --setup && dive-voice --doctor")
     }
+    let wake_on = (std.sys.Env.var("DIVE_WAKE") ?? "") == "1"
+    println_out("  wake        : ${if wake_on { "\"Hey Dive\" on (DIVE_WAKE=1)" } else { "off (default; mic fully off until mic button / hotkey / --stream; opt in: dive-voice --wake)" }}")
 
     for tool in ["xdotool", "wmctrl", "xdg-open", "scrot", "ffmpeg", "wpctl", "pactl", "playerctl", "curl", "whisper-cli"] {
         let present = which_ok(tool)
@@ -93,14 +95,43 @@ fn cmd_steer(cfg: dive_core.DiveConfig, raw: str) needs { std.sys.Stdio } {
     println_out("FINAL   \"${last_text}\" -> ${fin.kind} rev=${fin.revision} delta=\"${fin.delta}\"")
 }
 
+@derive(Copy)
 struct SteerExecOpts {
     auto_approve: bool
     verify: bool
     from_stdin: bool
     tts_enabled: bool
+    wake_enabled: bool
 }
 
-priv fn handle_steer_chunk(mut sess: DiveSession, mut worker: dive_core.QasidaWorker, mut st: WordSteerer, mut tts: TtsState, s: str, rev: u64) -> (str, u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn handle_steer_chunk(mut sess: DiveSession, mut worker: dive_core.QasidaWorker, mut st: WordSteerer, mut tts: TtsState, mut wake: WakeGate, raw_s: str, rev: u64) -> (str, u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // Wake gate (parity slice 3, off by default): ignore transcripts
+    // until "Hey Dive"; bare phrase arms the next command only.
+    let s = raw_s.clone()
+    if wake.enabled {
+        if wake.armed {
+            wake.armed = false
+            // Wake phrase is an utterance boundary: fresh steerer stride.
+            st = new_steerer(sess.cfg.steer_stride)
+            let (hit, rest) = wake_strip(s)
+            if hit && !rest.is_empty() {
+                s = rest
+            }
+        } else if !wake_always_allowed(s) {
+            let (hit, rest) = wake_strip(s)
+            if !hit {
+                println_out("WAKE_IGNORED \"${s}\" (say \"Hey Dive\" first)")
+                return ("wake_ignored", rev)
+            }
+            if rest.is_empty() {
+                wake.armed = true
+                println_out("WAKE_ON \"Hey Dive\" -> listening for one command")
+                return ("wake", rev)
+            }
+            st = new_steerer(sess.cfg.steer_stride)
+            s = rest
+        }
+    }
     if is_quiet_phrase(s) {
         tts.muted = true
         tts_cancel_active()
@@ -158,6 +189,7 @@ priv fn cmd_steer_exec(cfg: dive_core.DiveConfig, raw: str, opts: SteerExecOpts)
     sess.verify_after_act = opts.verify
     let st = new_steerer(cfg.steer_stride)
     let tts = new_tts_state(opts.tts_enabled)
+    let wake = new_wake_gate(opts.wake_enabled)
     let last_text = ""
     let last_kind = ""
     let rev: u64 = 1
@@ -188,7 +220,7 @@ priv fn cmd_steer_exec(cfg: dive_core.DiveConfig, raw: str, opts: SteerExecOpts)
                     continue
                 }
                 last_text = s.clone()
-                let (k, next_rev) = handle_steer_chunk(mut sess, mut worker, mut st, mut tts, s, rev)
+                let (k, next_rev) = handle_steer_chunk(mut sess, mut worker, mut st, mut tts, mut wake, s, rev)
                 last_kind = k
                 rev = next_rev
             }
@@ -200,13 +232,13 @@ priv fn cmd_steer_exec(cfg: dive_core.DiveConfig, raw: str, opts: SteerExecOpts)
                 continue
             }
             last_text = s.clone()
-            let (k, next_rev) = handle_steer_chunk(mut sess, mut worker, mut st, mut tts, s, rev)
+            let (k, next_rev) = handle_steer_chunk(mut sess, mut worker, mut st, mut tts, mut wake, s, rev)
             last_kind = k
             rev = next_rev
         }
     }
 
-    if !last_text.is_empty() && last_kind != "stop" && last_kind != "hold" && last_kind != "quiet" && last_kind != "speak" {
+    if !last_text.is_empty() && last_kind != "stop" && last_kind != "hold" && last_kind != "quiet" && last_kind != "speak" && last_kind != "wake" && last_kind != "wake_ignored" {
         let fin = steerer_finalize(mut st, last_text)
         if fin.kind == "finalize" && !fin.delta.is_empty() {
             let out = execute_utterance_warm(mut sess, mut worker, fin.full, rev)
@@ -505,6 +537,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         println_out("  dive_agent a11y [limit]")
         println_out("  dive_agent a11y-click <name_substr>")
         println_out("  dive_agent pointer")
+    println_out("  dive_agent pointer-ask [question...]   (point at a control, ask what it means)")
         println_out("  dive_agent windows")
         println_out("  dive_agent wait-for <label[|label...]> [--timeout-ms N] [--poll-ms N]")
         println_out("  dive_agent wait-gone <label[|label...]> [--timeout-ms N] [--poll-ms N]")
@@ -515,7 +548,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         println_out("  dive_agent cv-settle <calm_needed> <f0> <f1> [f2 ...]")
         println_out("  dive_agent run [--live] [--yes] [--provider <name>] <instruction...>")
         println_out("  dive_agent steer \"open | open youtube and | open youtube and go to blood\"")
-        println_out("  dive_agent steer-exec [--stdin] [--tts] [--live] [--yes] [--verify] \"open | snap left | stop\"")
+        println_out("  dive_agent steer-exec [--stdin] [--tts] [--wake] [--live] [--yes] [--verify] \"open | snap left | stop\"")
         println_out("  dive_agent agenda-demo")
         println_out("  dive_agent trace [limit]")
         println_out("  dive_agent version")
@@ -635,6 +668,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         let verify = false
         let from_stdin = false
         let tts_enabled = false
+        let wake_enabled = (std.sys.Env.var("DIVE_WAKE") ?? "") == "1"
         while idx < args.len() {
             if args[idx] == "--live" {
                 cfg.dry_run = false
@@ -651,6 +685,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
             } else if args[idx] == "--tts" {
                 tts_enabled = true
                 idx += 1
+            } else if args[idx] == "--wake" {
+                wake_enabled = true
+                idx += 1
+            } else if args[idx] == "--no-wake" {
+                wake_enabled = false
+                idx += 1
             } else {
                 break
             }
@@ -661,6 +701,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
             verify: verify,
             from_stdin: from_stdin,
             tts_enabled: tts_enabled,
+            wake_enabled: wake_enabled,
         })
         return 0
     }
@@ -730,6 +771,23 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         }
         println_out("POINTER unavailable (no DISPLAY or xdotool failed)")
         return 1
+    }
+    if cmd == "pointer-ask" {
+        // Explicit form: any question gets pointer context (router
+        // patterns like "what does this mean" work in run/repl/voice).
+        let question = join_args(args.view_of(), 1)
+        let q = if question.trim().is_empty() { "what does this mean" } else { question }
+        let verdict = dive_core.qasida_validate(cfg.qasida_bin, "pointer_question", q)
+        if !verdict.allowed {
+            println_out("[qasida-safety] pointer_question -> DENIED: ${verdict.reason}")
+            return 1
+        }
+        let sess = new_session(cfg)
+        let raw_ctx = format_pointer_context_raw(gather_pointer_context())
+        let redacted = dive_core.qasida_redact(cfg.qasida_bin, raw_ctx)
+        let out = pointer_question_output(mut sess, verdict.value, redacted, 1, std.sys.Clock.now() / 1000000, 0)
+        println_out("[${out.source}] ${out.action} -> ${out.message}")
+        return if out.ok { 0 } else { 1 }
     }
     if cmd == "windows" {
         let wins = list_windows()

@@ -262,6 +262,153 @@ fn is_valid_wait_poll(v: str) -> bool {
     return is_digits_in_range(v, 25, 5000);
 }
 
+// Pointer question (parity slice 3): the question itself is gated like any
+// other untrusted value before Blood gathers pointer context for it.
+fn is_valid_pointer_question(v: str) -> bool {
+    if len(v) == 0 || len(v) > 200 {
+        return false;
+    }
+    return !has_shell_metachar(v);
+}
+
+// Redaction gate (parity slice 3): pointer context (window title, element
+// label) is screen data and may carry emails, tokens, OTPs, or paths. It
+// must pass through here before Blood puts it in a planner prompt. This is
+// a transform, not an allow/deny: secrets become markers, the rest of the
+// label survives so the planner can still name the control. Control
+// characters are flattened so a crafted window title cannot inject extra
+// prompt lines, and the result is length-capped.
+fn is_digit_ch(ch: str) -> bool {
+    return ch >= "0" && ch <= "9";
+}
+
+fn is_letter_ch(ch: str) -> bool {
+    let l: str = lower_char(ch);
+    return l >= "a" && l <= "z";
+}
+
+fn secret_key_prefix(lower_tok: str) -> str {
+    // "password=hunter2" -> "password=" (caller appends the marker)
+    let keys: [str] = ["password=", "passwd=", "secret=", "token=", "api_key=", "apikey=", "otp=", "pin="];
+    let mut i: int = 0;
+    while i < len(keys) {
+        if has_substring(lower_tok, keys[i]) {
+            let mut j: int = 0;
+            while j + len(keys[i]) <= len(lower_tok) {
+                if substr(lower_tok, j, len(keys[i])) == keys[i] {
+                    return substr(lower_tok, 0, j + len(keys[i]));
+                }
+                j = j + 1;
+            }
+        }
+        i = i + 1;
+    }
+    return "";
+}
+
+fn prev_is_secret_word(prev_lower: str) -> bool {
+    // Exact words only: "password=hunter2" is handled by the key-prefix
+    // rule and must not redact the following token (it may be the label).
+    return prev_lower == "password" || prev_lower == "password:"
+        || prev_lower == "passwd" || prev_lower == "passwd:"
+        || prev_lower == "secret" || prev_lower == "secret:"
+        || prev_lower == "token" || prev_lower == "token:"
+        || prev_lower == "otp" || prev_lower == "otp:"
+        || prev_lower == "pin" || prev_lower == "pin:"
+        || prev_lower == "bearer";
+}
+
+fn redact_token(tok: str, prev_lower: str) -> str {
+    let lower: str = ascii_lower(tok);
+    // Preserve a trailing quote so quoted context fields stay parseable:
+    // password=hunter2" -> password=[redacted]"
+    let mut suffix: str = "";
+    if len(tok) > 0 {
+        let last: str = substr(tok, len(tok) - 1, 1);
+        if last == "\"" || last == "'" {
+            suffix = last;
+        }
+    }
+    if prev_is_secret_word(prev_lower) {
+        return "[redacted]" + suffix;
+    }
+    let key_prefix: str = secret_key_prefix(lower);
+    if len(key_prefix) > 0 {
+        return key_prefix + "[redacted]" + suffix;
+    }
+    if starts_with(lower, "sk-") || starts_with(lower, "ghp_")
+        || starts_with(lower, "github_pat_") || starts_with(lower, "akia")
+        || starts_with(lower, "xoxb-") || starts_with(lower, "xoxp-") {
+        return "[secret]" + suffix;
+    }
+    if has_substring(tok, "@") && has_substring(tok, ".") {
+        return "[email]" + suffix;
+    }
+    if has_substring(tok, "://") {
+        return "[url]" + suffix;
+    }
+    if starts_with(tok, "/home/") {
+        return "[path]" + suffix;
+    }
+    // Long digit runs (OTP / card / phone), allowing - and . separators.
+    let mut digits: int = 0;
+    let mut letters: int = 0;
+    let mut only_digitish: bool = true;
+    let mut i: int = 0;
+    while i < len(tok) {
+        let ch: str = substr(tok, i, 1);
+        if is_digit_ch(ch) {
+            digits = digits + 1;
+        } else if is_letter_ch(ch) {
+            letters = letters + 1;
+            only_digitish = false;
+        } else if ch != "-" && ch != "." && ch != "+" && ch != "(" && ch != ")" {
+            only_digitish = false;
+        }
+        i = i + 1;
+    }
+    if only_digitish && digits >= 6 {
+        return "[number]" + suffix;
+    }
+    // Long mixed alphanumeric blobs look like keys/hashes, not labels.
+    if len(tok) >= 32 && digits > 0 && letters > 0 {
+        return "[secret]" + suffix;
+    }
+    return tok;
+}
+
+fn redact_text(raw: str) -> str {
+    let mut flat: str = "";
+    let mut i: int = 0;
+    while i < len(raw) {
+        let ch: str = substr(raw, i, 1);
+        if ch == "\t" || ch == "\n" || ch == "\r" {
+            flat = flat + " ";
+        } else {
+            flat = flat + ch;
+        }
+        i = i + 1;
+    }
+    let toks: [str] = split(flat, " ");
+    let mut out: str = "";
+    let mut prev_lower: str = "";
+    let mut j: int = 0;
+    while j < len(toks) {
+        if len(toks[j]) > 0 {
+            if len(out) > 0 {
+                out = out + " ";
+            }
+            out = out + redact_token(toks[j], prev_lower);
+            prev_lower = ascii_lower(toks[j]);
+        }
+        j = j + 1;
+    }
+    if len(out) > 240 {
+        return substr(out, 0, 240) + "...";
+    }
+    return out;
+}
+
 fn validate_action(kind: str, raw_value: str) -> SafetyVerdict {
     // Wrap external/model value in Untrusted<str> before any endorsement
     let tainted: Untrusted<str> = untrusted(raw_value, "agent_input");
@@ -377,6 +524,13 @@ fn validate_action(kind: str, raw_value: str) -> SafetyVerdict {
             return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_wait_poll_ms" };
         }
         return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "wait_poll_out_of_range" };
+    }
+    if kind == "pointer_question" {
+        if is_valid_pointer_question(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_pointer_question);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_pointer_question" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_pointer_question" };
     }
     // Raw shell execution is always denied by default in the Qasida safety gate
     return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "denied_action_kind" };

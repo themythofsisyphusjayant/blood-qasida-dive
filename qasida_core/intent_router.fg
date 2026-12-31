@@ -202,6 +202,21 @@ fn route_intent(raw: str) -> RouteResult {
         return route_hit("control", "quiet", 98, "tts_stop");
     }
 
+    // Pointer question (parity slice 3): point at a control, ask about it.
+    // Blood gathers cursor + AT-SPI element under it, Qasida redacts the
+    // context, then the planner answers naming the element. Must precede
+    // the multi-step check ("explain" is a connector word there).
+    if clean == "what does this mean" || clean == "what does that mean"
+        || clean == "what is this" || clean == "what is that"
+        || clean == "whats this" || clean == "what's this"
+        || clean == "what does this do" || clean == "what does this button do"
+        || clean == "what is this button" || clean == "explain this"
+        || clean == "describe this" || clean == "what am i pointing at"
+        || clean == "what is under my cursor" || clean == "what is under the cursor"
+        || clean == "what is under my mouse" || clean == "what is under my pointer" {
+        return route_hit("pointer_question", clean, 96, "pointer_question");
+    }
+
     // Multi-step or reasoning prompts must go to the planner LLM
     if has_multi_step_connector(clean) {
         return route_llm(clean);

@@ -234,6 +234,14 @@ pub fn run_a11y_click(target: str) -> (bool, str) needs { std.sys.Env, std.sys.F
 // "unavailable", detail). "unavailable" (no bus / helper missing) is kept
 // distinct from "not_found" so a wait-gone never claims success just
 // because the accessibility bus is down.
+// Element under the pointer (parity slice 3). Returns the raw helper
+// line; parsing lives in ui_tree.blood (parse_a11y_at_line).
+pub fn run_a11y_at(x: str, y: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let bin = resolve_helper("DIVE_A11Y_BIN", "build/dive_a11y", "dive_a11y")
+    let (_, out) = run_argv(bin, ["--at", x.clone(), y.clone()])
+    out
+}
+
 pub fn run_a11y_find(target: str) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let bin = resolve_helper("DIVE_A11Y_BIN", "build/dive_a11y", "dive_a11y")
     let (ok, out) = run_argv(bin, ["--find", target.clone()])

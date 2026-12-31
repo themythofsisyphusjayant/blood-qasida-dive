@@ -11,7 +11,7 @@ A voice-steerable **Linux X11/Xfce computer-use agent** inspired by [BUA Dive](h
 - **Warm MIT-SHM frame capture (`GrabWorker`):** **`2.2 ms/frame`** (`3.8×` faster than spawn-per-frame) + **`368–395 µs`** Qasida Sobel CV diff (**`~2.4 ms` total**)
 - **20 Built-in API & Local Providers:** `mock`, `ollama`, `lmstudio`, **`gemini`**, **`openrouter`**, **`nvidia`**, **`fireworks`**, **`perplexity`**, `groq`, `cerebras`, `sambanova`, `deepseek`, `together`, `mistral`, `xai`, `openai`, `custom`, plus local CLIs (`opencode`, `claude`, `codex`)
 - **Bounded multi-turn loop & streaming voice:** `dive_agent loop` + `dive_agent steer-exec --stdin --tts` with instant `quiet`/`shush` TTS silence and `stop`/`hold` barge-in
-- **Static discipline:** zero external Blood dependencies, **`0 lint findings`** on `blood lint`, **`14/14`** Blood tests, **`22/22`** Qasida selftest checks
+- **Static discipline:** zero external Blood dependencies, **`0 lint findings`** on `blood lint`, **`19/19`** Blood tests, **`39/39`** Qasida selftest checks
 
 > **Docs:** [SETUP_GUIDE.md](SETUP_GUIDE.md) · [SECURITY_NOTE.md](SECURITY_NOTE.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Latest Release](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest)
 
@@ -135,7 +135,7 @@ export PATH="$HOME/.venv/qasida/bin:$PATH"
 git clone https://github.com/themythofsisyphusjayant/blood-qasida-dive.git
 cd blood-qasida-dive
 make all        # builds qasida_core, dive_agent, dive_ui, dive_grab, dive_a11y
-make verify     # runs checks, 14/14 tests, 0-warning lint, E2E suite, IPC & MIT-SHM benches
+make verify     # runs checks, 19/19 tests, 0-warning lint, E2E suite, IPC & MIT-SHM benches
 make deb        # creates dist/blood-qasida-dive_0.9.1_amd64.deb
 
 # 5. (Optional) Install locally system-wide
@@ -229,6 +229,10 @@ dive_agent wait-gone "Uploading" --timeout-ms 30000 --poll-ms 150
 # then resumes with frame+CV re-check; dispatched actions never replay.
 # In repl/voice: "scratch that" drops active, "resume" re-checks screen.
 dive_agent pointer                       # cursor (x, y) + active window title
+# Pointer question: point at a control and ask (also in repl/voice:
+# "what does this mean"). Cursor + AT-SPI element label go to the
+# planner only after the Qasida redaction gate (emails/tokens/OTPs out).
+dive_agent pointer-ask "what does this mean"
 dive_agent glide 640 512 8               # smooth ease-out cursor motion
 dive_agent watch 6 50 2                  # warm MIT-SHM + Sobel CV settle loop
 dive_agent trace 10                      # recent structured JSONL latency trace
@@ -271,6 +275,11 @@ tap **mic** in the notch, press `alt+shift+space`, or run it directly:
 dive-voice --setup
 dive-voice --doctor          # mic recorder + whisper + model + agent
 dive-voice --stream --live   # continuous steering; say "stop" to abort
+# Wake word is OFF by default (mic fully off until mic button / hotkey /
+# --stream). Opt in per run or with DIVE_WAKE=1: transcripts are then
+# ignored until "Hey Dive"; a bare phrase arms one command, and
+# stop/hold/quiet always barge in.
+dive-voice --wake --stream --live   # say "Hey Dive, open terminal"
 # global voice hotkey: bind `dive-hotkey --voice` to Alt+Shift+Space in Xfce
 ```
 

@@ -6,6 +6,10 @@
 #   dive-voice --doctor          check mic recorder + whisper + model + agent
 #   dive-voice --setup           one-time: build whisper.cpp + tiny.en model
 #   dive-voice --stream --live   continuous voice steering (Ctrl-C / say stop)
+#   dive-voice --wake --stream --live
+#                                opt-in "Hey Dive" wake phrase: transcripts
+#                                ignored until the phrase. OFF by default:
+#                                no recorder runs until mic/hotkey/--stream.
 #   dive-voice --live            single 5s command
 #   dive-voice --file x.wav      transcribe a wav (testing, no mic needed)
 set -uo pipefail
@@ -13,6 +17,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 VOICE_HOME="${DIVE_VOICE_HOME:-$HOME/.local/share/blood-qasida-dive/voice}"
 STREAM=0; DOCTOR=0; SETUP=0; FILE=""; SECS="${DIVE_VOICE_SECS:-5}"
+WAKE=0; [ "${DIVE_WAKE:-0}" = "1" ] && WAKE=1
 EXTRA_FLAGS=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -21,9 +26,11 @@ while [ $# -gt 0 ]; do
         --setup) SETUP=1 ;;
         --file) FILE="${2:-}"; shift ;;
         --secs) SECS="${2:-5}"; shift ;;
+        --wake) WAKE=1 ;;
+        --no-wake) WAKE=0 ;;
         --live|--yes|--verify|--tts) EXTRA_FLAGS+=("$1") ;;
         -h|--help)
-            echo "Usage: dive-voice [--doctor|--setup|--stream|--file WAV] [--secs N] [--live] [--yes] [--verify] [--tts]"
+            echo "Usage: dive-voice [--doctor|--setup|--stream|--file WAV] [--secs N] [--live] [--yes] [--verify] [--tts] [--wake]"
             echo "First time:  dive-voice --setup && dive-voice --doctor"
             echo "Then:        dive-voice --stream --live   (or tap mic in the notch)"
             exit 0 ;;
@@ -76,6 +83,11 @@ doctor() {
     fi
     if [ -n "$WHISPER" ]; then echo "  whisper    : $WHISPER"; else echo "  whisper    : MISSING"; ok=1; fi
     if [ -n "$MODEL" ]; then echo "  model      : $MODEL"; else echo "  model      : MISSING"; ok=1; fi
+    if [ "$WAKE" -eq 1 ]; then
+        echo "  wake       : \"Hey Dive\" on (opt-in; mic runs only while voice is started)"
+    else
+        echo "  wake       : off (default; mic fully off until mic button / hotkey / --stream)"
+    fi
     if [ "$ok" -ne 0 ]; then
         echo "  fix        : dive-voice --setup   (one-time, builds whisper.cpp + downloads tiny.en ~75MB)"
     else
@@ -142,10 +154,37 @@ if [ "$SETUP" -eq 1 ]; then setup; exit $?; fi
 if [ "$DOCTOR" -eq 1 ]; then doctor; exit $?; fi
 require_ready
 
+# Wake gate for one-shot/file transcripts (stream mode gates in
+# dive_agent steer-exec --wake). Echoes the command after the phrase,
+# or nothing when the phrase is absent.
+wake_strip() {
+    local lower
+    lower="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    case "$lower" in
+        "hey dive"|"ok dive"|"okay dive") printf '' ;;
+        "hey dive "*|"hey dive,"*|"hey, dive "*)
+            printf '%s' "$1" | sed -E 's/^[Hh]ey,? +[Dd]ive[ ,.!?]*//' ;;
+        "ok dive "*|"ok dive,"*)
+            printf '%s' "$1" | sed -E 's/^[Oo]k +[Dd]ive[ ,.!?]*//' ;;
+        "okay dive "*|"okay dive,"*)
+            printf '%s' "$1" | sed -E 's/^[Oo]kay +[Dd]ive[ ,.!?]*//' ;;
+        *) printf '\x01' ;;
+    esac
+}
+
 if [ -n "$FILE" ]; then
     TEXT="$(transcribe "$FILE")"
     echo "Transcript: $TEXT"
     [ -n "$TEXT" ] || exit 0
+    if [ "$WAKE" -eq 1 ]; then
+        CMD="$(wake_strip "$TEXT")"
+        if [ "$CMD" = "$(printf '\x01')" ]; then
+            echo "wake: ignored (say \"Hey Dive\" first)"
+            exit 0
+        fi
+        [ -n "$CMD" ] || { echo "wake: \"Hey Dive\" heard, no command"; exit 0; }
+        TEXT="$CMD"
+    fi
     exec "$DIVE" run "${EXTRA_FLAGS[@]}" "$TEXT"
 fi
 
@@ -153,7 +192,12 @@ WAV="$(mktemp --suffix=.wav)"
 trap 'rm -f "$WAV"' EXIT INT TERM
 
 if [ "$STREAM" -eq 1 ]; then
-    echo "listening… speak a command (say 'stop' to abort a task, Ctrl-C to quit voice)" >&2
+    if [ "$WAKE" -eq 1 ]; then
+        echo "listening… say \"Hey Dive\" then a command (say 'stop' to abort, Ctrl-C to quit voice)" >&2
+        EXTRA_FLAGS+=(--wake)
+    else
+        echo "listening… speak a command (say 'stop' to abort a task, Ctrl-C to quit voice)" >&2
+    fi
     {
         last=""
         while true; do
@@ -178,4 +222,13 @@ record_chunk "$WAV" "$SECS" || { echo "dive-voice: recording failed — check mi
 TEXT="$(transcribe "$WAV")"
 echo "Transcript: $TEXT"
 [ -n "$TEXT" ] || { echo "No speech detected."; exit 0; }
+if [ "$WAKE" -eq 1 ]; then
+    CMD="$(wake_strip "$TEXT")"
+    if [ "$CMD" = "$(printf '\x01')" ]; then
+        echo "wake: ignored (say \"Hey Dive\" first)"
+        exit 0
+    fi
+    [ -n "$CMD" ] || { echo "wake: \"Hey Dive\" heard, no command"; exit 0; }
+    TEXT="$CMD"
+fi
 exec "$DIVE" run "${EXTRA_FLAGS[@]}" "$TEXT"

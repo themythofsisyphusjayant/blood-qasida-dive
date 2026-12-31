@@ -111,3 +111,47 @@ pub fn steerer_finalize(mut st: WordSteerer, transcript: str) -> dive_core.Steer
     st.prepared_emitted = false
     dive_core.SteerEvent { kind: "finalize", full: norm, delta: delta, revision: rev }
 }
+
+// Wake phrase (parity slice 3): "Hey Dive" on the existing Whisper
+// stream, off by default. When wake mode is on, transcripts are ignored
+// until the phrase; a bare phrase arms exactly the next command. Stop /
+// hold / quiet always barge in, wake or not: silencing must never wait
+// for a wake word. Wake off means no recorder is started at all (the
+// mic only opens on mic button / hotkey / explicit --stream).
+@derive(Copy)
+pub struct WakeGate {
+    pub enabled: bool
+    pub armed: bool
+}
+
+pub fn new_wake_gate(enabled: bool) -> WakeGate {
+    WakeGate { enabled: enabled, armed: false }
+}
+
+// (hit, remainder): "Hey Dive, open terminal" -> (true, "open terminal").
+pub fn wake_strip(transcript: str) -> (bool, str) {
+    let norm = std.text.ascii_lower_str(transcript.trim())
+    for prefix in ["hey dive", "hey, dive", "ok dive", "okay dive"] {
+        if norm == prefix {
+            return (true, "")
+        }
+        if norm.starts_with("${prefix} ") || norm.starts_with("${prefix},")
+            || norm.starts_with("${prefix}.") || norm.starts_with("${prefix}!") {
+            let rest = norm[prefix.len()..norm.len()].trim()
+            let cleaned = rest.clone()
+            while cleaned.starts_with(",") || cleaned.starts_with(".")
+                || cleaned.starts_with("!") || cleaned.starts_with("?") {
+                cleaned = cleaned[1..cleaned.len()].trim()
+            }
+            return (true, cleaned)
+        }
+    }
+    (false, norm)
+}
+
+pub fn wake_always_allowed(transcript: str) -> bool {
+    let norm = std.text.ascii_lower_str(transcript.trim())
+    is_stop_phrase(norm) || is_hold_phrase(norm)
+        || norm == "quiet" || norm == "shush" || norm == "be quiet"
+        || norm == "stop talking"
+}

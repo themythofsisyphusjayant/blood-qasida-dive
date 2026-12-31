@@ -46,3 +46,14 @@ test "word helpers count, split, and join" {
     assert ws.len() == 4
     assert join_words(ws.view_of(), 2) == "and go"
 }
+
+test "parse_redacted_line accepts REDACTED and rejects malformed (slice 3)" {
+    let ok = parse_redacted_line("REDACTED\tInbox [email] label=\"Save\"")
+    let .Some(text) = ok else {
+        assert false
+        return
+    }
+    assert text == "Inbox [email] label=\"Save\""
+    assert parse_redacted_line("ERR\tunknown_op") is .None
+    assert parse_redacted_line("") is .None
+}

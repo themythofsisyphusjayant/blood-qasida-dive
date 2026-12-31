@@ -164,3 +164,83 @@ pub fn semantic_wait_for(needle: str, want_gone: bool, timeout_ms: u64, poll_ms:
     }
     WaitResult { ok: false, unavailable: true, polls: polls, matched: "", source: "none", a11y_unavailable: a11y_down, elapsed_ms: 0 }
 }
+
+// Pointer question context (parity slice 3): cursor position + active
+// window + smallest labelled AT-SPI element under the cursor. The raw
+// format below must go through the Qasida redaction gate before it
+// reaches a planner prompt (harness enforces this, fail-closed).
+pub struct PointerAskContext {
+    pub pointer_ok: bool
+    pub x: str
+    pub y: str
+    pub window_title: str
+    pub elem_state: str
+    pub role: str
+    pub label: str
+    pub rect: str
+}
+
+fn extract_quoted(s: str, key: str) -> str {
+    let start = s.find(key) catch {
+        NotFound { .. } => return ""
+    }
+    let rest = s[(start + key.len())..s.len()]
+    let end = rest.find("\"") catch {
+        NotFound { .. } => return rest.clone()
+    }
+    rest[0..end].clone()
+}
+
+// Parse one dive_a11y --at line into (state, role, label, rect) where
+// state is "found" | "none" | "unavailable".
+pub fn parse_a11y_at_line(out: str) -> (str, str, str, str) {
+    let t = out.trim()
+    if t.starts_with("A11Y_AT ") {
+        let role = extract_quoted(t, "role=\"")
+        let label = extract_quoted(t, "name=\"")
+        let rect = extract_quoted(t, "rect=")
+        let rect_clean = if rect.contains(" ") {
+            rect.split(" ")[0].clone()
+        } else {
+            rect
+        }
+        return ("found", role, label, rect_clean)
+    }
+    if t.starts_with("A11Y_NOT_FOUND") || t.starts_with("A11Y_EMPTY") {
+        return ("none", "", "", "")
+    }
+    ("unavailable", "", "", "")
+}
+
+pub fn gather_pointer_context() -> PointerAskContext needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let p = get_pointer_context()
+    if !p.ok {
+        return PointerAskContext {
+            pointer_ok: false, x: "0", y: "0", window_title: "",
+            elem_state: "unavailable", role: "", label: "", rect: "",
+        }
+    }
+    let (state, role, label, rect) = parse_a11y_at_line(run_a11y_at(p.x, p.y))
+    PointerAskContext {
+        pointer_ok: true, x: p.x, y: p.y, window_title: p.window_title,
+        elem_state: state, role: role, label: label, rect: rect,
+    }
+}
+
+pub fn format_pointer_context_raw(ctx: PointerAskContext) -> str {
+    if !ctx.pointer_ok {
+        return "pointer=unavailable"
+    }
+    let title = ctx.window_title.replace("\"", "'")
+    if ctx.elem_state == "found" {
+        // A password field's accessible name is never sent, even before
+        // redaction; the role alone answers "what is this".
+        let label = if std.text.ascii_lower_str(ctx.role).contains("password") {
+            "[password field]"
+        } else {
+            ctx.label.replace("\"", "'")
+        }
+        return "pointer x=${ctx.x} y=${ctx.y} window=\"${title}\" element role=\"${ctx.role}\" label=\"${label}\" rect=${ctx.rect}"
+    }
+    "pointer x=${ctx.x} y=${ctx.y} window=\"${title}\" element=${ctx.elem_state}"
+}

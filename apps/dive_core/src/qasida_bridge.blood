@@ -122,6 +122,26 @@ pub fn qasida_validate(bin_path: str, kind: str, value: str) -> SafetyVerdict ne
     parse_verdict_line(out)
 }
 
+// Pointer-context redaction gate (parity slice 3). Returns .None when
+// Qasida is unavailable or the reply is malformed: callers must fail
+// closed and never put raw screen context in a planner prompt.
+pub fn parse_redacted_line(line: str) -> Option<str> {
+    let t = line.trim()
+    if t.starts_with("REDACTED\t") {
+        return .Some(t[9..t.len()].clone())
+    }
+    .None
+}
+
+pub fn qasida_redact(bin_path: str, text: str) -> Option<str> needs { std.sys.Process } {
+    let clean = text.replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    let (ok, out) = run_qasida(bin_path, ["redact", clean])
+    if !ok {
+        return .None
+    }
+    parse_redacted_line(out)
+}
+
 pub fn parse_delta_line(line: str) -> Option<CvDelta> {
     let cols = line.trim().split("\t")
     if cols.len() < 11 || cols[0] != "DELTA" {

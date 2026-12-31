@@ -260,3 +260,49 @@ test "agenda resume keeps dispatched log and never replays (slice 2)" {
     assert dropped is .Some(_)
     assert none_left is .None
 }
+
+test "wake phrase strips Hey Dive and always allows barge-in (slice 3)" {
+    let (hit1, rest1) = wake_strip("Hey Dive, open terminal")
+    assert hit1 && rest1 == "open terminal"
+    let (hit2, rest2) = wake_strip("hey dive")
+    assert hit2 && rest2 == ""
+    let (hit3, _) = wake_strip("open terminal")
+    assert !hit3
+    let (hit4, rest4) = wake_strip("Ok Dive snap left")
+    assert hit4 && rest4 == "snap left"
+    // A word merely starting with the phrase is not a wake.
+    let (hit5, _) = wake_strip("hey diver open terminal")
+    assert !hit5
+    assert wake_always_allowed("stop")
+    assert wake_always_allowed("shush")
+    assert !wake_always_allowed("open downloads")
+    let gate = new_wake_gate(false)
+    assert !gate.enabled && !gate.armed
+}
+
+test "pointer context parses A11Y_AT and withholds password label (slice 3)" {
+    let (state, role, label, rect) = parse_a11y_at_line("A11Y_AT role=\"push button\" name=\"Save changes\" rect=80,40,120,32")
+    assert state == "found"
+    assert role == "push button"
+    assert label == "Save changes"
+    assert rect == "80,40,120,32"
+
+    let (none_state, _, _, _) = parse_a11y_at_line("A11Y_NOT_FOUND at=1,2")
+    assert none_state == "none"
+    let (down_state, _, _, _) = parse_a11y_at_line("A11Y_UNAVAILABLE (no bus)")
+    assert down_state == "unavailable"
+
+    let ctx = PointerAskContext {
+        pointer_ok: true, x: "100", y: "50", window_title: "Login",
+        elem_state: "found", role: "password text", label: "hunter2", rect: "0,0,10,10",
+    }
+    let raw = format_pointer_context_raw(ctx)
+    assert raw.contains("label=\"[password field]\"")
+    assert !raw.contains("hunter2")
+
+    let btn = PointerAskContext {
+        pointer_ok: true, x: "100", y: "50", window_title: "Editor",
+        elem_state: "found", role: "push button", label: "Save changes", rect: "80,40,120,32",
+    }
+    assert format_pointer_context_raw(btn).contains("label=\"Save changes\"")
+}

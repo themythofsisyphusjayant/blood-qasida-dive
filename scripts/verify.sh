@@ -237,4 +237,77 @@ echo "$AGENDA_OUT" | grep -q "already dispatched"
 echo "$AGENDA_OUT" | grep -q "not replaying"
 echo "agenda interrupt/resume: OK"
 
+echo "=== 15. pointer question + wake word (parity slice 3) ==="
+# Stub xdotool (cursor over a labelled button, secret-bearing title)
+# and dive_a11y --at. Answer must name the button; the email/password
+# in the title must be redacted by Qasida before the planner prompt.
+PDIR="$TMPDIR/pointer"; mkdir -p "$PDIR"
+cat > "$PDIR/xdotool" <<'STUB'
+#!/bin/sh
+case "$*" in
+  "getmouselocation --shell") printf 'X=100\nY=50\nSCREEN=0\nWINDOW=12345\n' ;;
+  "getactivewindow getwindowname") echo 'Inbox user@example.com password=hunter2' ;;
+  *) exit 1 ;;
+esac
+STUB
+cat > "$PDIR/dive_a11y" <<'STUB'
+#!/bin/sh
+if [ "$1" = "--at" ]; then
+  echo 'A11Y_AT role="push button" name="Save changes" rect=80,40,120,32'
+  exit 0
+fi
+echo 'A11Y_NOT_FOUND'; exit 1
+STUB
+chmod +x "$PDIR/xdotool" "$PDIR/dive_a11y"
+
+PTR_OUT="$(PATH="$PDIR:$PATH" DIVE_A11Y_BIN="$PDIR/dive_a11y" "$DIVE" run "what does this mean")"
+echo "$PTR_OUT"
+echo "$PTR_OUT" | grep -q 'push button "Save changes"'
+echo "$PTR_OUT" | grep -q '\[email\]'
+echo "$PTR_OUT" | grep -q 'password=\[redacted\]'
+if echo "$PTR_OUT" | grep -q 'user@example.com\|hunter2'; then
+    echo "FAIL: pointer context leaked a secret"; exit 1
+fi
+PTR_ASK_OUT="$(PATH="$PDIR:$PATH" DIVE_A11Y_BIN="$PDIR/dive_a11y" "$DIVE" pointer-ask "why is this here")"
+echo "$PTR_ASK_OUT"
+echo "$PTR_ASK_OUT" | grep -q '"Save changes"'
+PTR_REPL_OUT="$(printf 'what am i pointing at\nquit\n' | PATH="$PDIR:$PATH" DIVE_A11Y_BIN="$PDIR/dive_a11y" "$DIVE" repl)"
+echo "$PTR_REPL_OUT" | grep -q '"Save changes"'
+echo "pointer question names labelled button, redaction gate first: OK"
+
+# Wake word: off by default (doctor says mic fully off, recorder never
+# invoked), opt-in gate ignores pre-wake transcripts, bare phrase arms
+# one command, stop always barges in.
+WAKE_DOCTOR="$(HOME="$VDIR/home" PATH="$VDIR/bin:$PATH" "$ROOT/scripts/voice_stream.sh" --doctor)"
+echo "$WAKE_DOCTOR" | grep -q "wake       : off (default; mic fully off"
+printf '#!/bin/sh\ntouch "%s/recorder-ran"\nexit 0\n' "$VDIR" > "$VDIR/bin/pw-record"
+chmod +x "$VDIR/bin/pw-record"
+HOME="$VDIR/home" PATH="$VDIR/bin:$PATH" "$ROOT/scripts/voice_stream.sh" --doctor >/dev/null
+[ ! -e "$VDIR/recorder-ran" ] || { echo "FAIL: recorder ran with wake off"; exit 1; }
+echo "wake off = mic fully off (recorder never invoked): OK"
+
+WAKE_OUT="$(printf 'open downloads\nhey dive\nsnap left\nopen downloads\nhey dive open downloads\nstop\n' | "$DIVE" steer-exec --stdin --wake)"
+echo "$WAKE_OUT"
+[ "$(echo "$WAKE_OUT" | grep -c WAKE_IGNORED)" -eq 2 ]
+echo "$WAKE_OUT" | grep -q "WAKE_ON"
+echo "$WAKE_OUT" | grep -q "window_op:snap_left"
+echo "$WAKE_OUT" | grep -q "open_path:~/Downloads"
+echo "$WAKE_OUT" | grep -q "BARGE-IN"
+
+# One-shot voice file gate: no phrase -> agent not run; phrase -> run.
+printf '#!/bin/sh\necho "open terminal"\n' > "$VDIR/bin/whisper-cli"
+chmod +x "$VDIR/bin/whisper-cli"
+WAKE_FILE_OUT="$(HOME="$VDIR/home" PATH="$VDIR/bin:$PATH" "$ROOT/scripts/voice_stream.sh" --file "$VDIR/x.wav" --wake --live)"
+echo "$WAKE_FILE_OUT"
+echo "$WAKE_FILE_OUT" | grep -q "wake: ignored"
+if echo "$WAKE_FILE_OUT" | grep -q "agent-ran"; then
+    echo "FAIL: agent ran without wake phrase"; exit 1
+fi
+printf '#!/bin/sh\necho "Hey Dive, open terminal"\n' > "$VDIR/bin/whisper-cli"
+chmod +x "$VDIR/bin/whisper-cli"
+WAKE_FILE2_OUT="$(HOME="$VDIR/home" PATH="$VDIR/bin:$PATH" "$ROOT/scripts/voice_stream.sh" --file "$VDIR/x.wav" --wake --live)"
+echo "$WAKE_FILE2_OUT"
+echo "$WAKE_FILE2_OUT" | grep -q "agent-ran: run --live open terminal"
+echo "wake word gate (stream + one-shot): OK"
+
 echo "=== ALL HYBRID CHECKS PASSED ==="

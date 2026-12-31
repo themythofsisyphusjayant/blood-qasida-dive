@@ -258,8 +258,48 @@ pub fn format_provider_table() -> str needs { std.sys.Env } {
     std.text.join(lines, "\n")
 }
 
+fn mock_quoted(goal: str, key: str) -> str {
+    let start = goal.find(key) catch {
+        NotFound { .. } => return ""
+    }
+    let rest = goal[(start + key.len())..goal.len()]
+    let end = rest.find("\"") catch {
+        NotFound { .. } => return rest.clone()
+    }
+    rest[0..end].clone()
+}
+
 fn mock_plan(goal: str) -> PlanStep {
     let g = std.text.ascii_lower_str(goal.trim())
+    // Pointer question (parity slice 3): context was Qasida-redacted
+    // before it reached this prompt; name the element under the cursor.
+    if g.contains("pointer context") {
+        let label = mock_quoted(goal, "label=\"")
+        let role = mock_quoted(goal, "role=\"")
+        let window = mock_quoted(goal, "window=\"")
+        if !label.is_empty() {
+            return PlanStep {
+                ok: true,
+                kind: "reply",
+                value: "",
+                reply: "You're pointing at the ${role} \"${label}\" in \"${window}\" (mock planner).",
+            }
+        }
+        if g.contains("pointer=unavailable") {
+            return PlanStep {
+                ok: true,
+                kind: "reply",
+                value: "",
+                reply: "Pointer unavailable (no DISPLAY or xdotool failed), so I can't tell what you're pointing at (mock planner).",
+            }
+        }
+        return PlanStep {
+            ok: true,
+            kind: "reply",
+            value: "",
+            reply: "No labelled element is under your pointer in \"${window}\" (mock planner).",
+        }
+    }
     if g.contains("youtube") {
         return PlanStep {
             ok: true,
