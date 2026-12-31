@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Toggle the running blood-qasida-dive Dynamic Notch HUD via SIGUSR1,
-# or launch it cleanly if not yet running. Bind to Super+Space in Xfce/mint-blood-suite.
+# or launch it cleanly if not yet running. Bind to Alt+Space in Xfce/mint-blood-suite
+# (inside the notch: alt+space expand/collapse, enter send, esc stop, ctrl+q quit).
 set -euo pipefail
 
 UI_BIN="${DIVE_UI_BIN:-dive_ui}"
@@ -18,4 +19,4 @@ if pgrep -x dive_ui >/dev/null 2>&1; then
     exit 0
 fi
 
-exec "$UI_BIN" --expanded --goal "Ask Dive or steer mid-task" --caption "Ready"
+exec "$UI_BIN" --expanded --goal "ask dive, or steer mid-task." --caption "ready."

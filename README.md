@@ -17,21 +17,47 @@ A voice-steerable **Linux X11/Xfce computer-use agent** inspired by [BUA Dive](h
 
 ---
 
-## Live Dynamic Notch, Mascot Avatar & 20-Provider Selector (`dive_ui` v0.8.0)
+## live dynamic notch — glass design refresh
 
-Rendered purely in **native Blood `0.0.28` + Cairo/GTK3 FFI** with a **`cairo_region_t` rounded X11 shape mask** (crisp symmetric 840px floating corners even on non-composited Openbox/Xfce!) — featuring the animated **blue cursor mascot avatar** (breathing float & blinking pill eyes), **13-bar live activity waveform**, **high-contrast white status pill**, **circular coral-red Stop button**, **OpenAI Skydive / Muse aurora ribbon**, **OLED dark-themed 20-provider dropdown**, **persistent warm `dive_agent repl --framed` pipe**, **`Verify` closed-loop auto-settle toggle**, **8 quick chips (`Watch`, `Steer`, `A11y`, `Windows`, `Pointer`, `Doctor`, `Bench`, `Trace`)**, and **live step timeline badges (`ROUTE › ENDORSE › EXEC › WATCH`)**:
+one hero surface. orb, waveform, status, one input, one mic.
+everything else lives behind **⋯**.
 
-<p align="center">
-  <img src="docs/screenshots/notch-avatar-demo.gif" alt="Animated Dynamic Notch and blue cursor mascot avatar running live on Linux X11" width="580" />
-</p>
+the look borrows from [blood-lang.org](https://blood-lang.org):
+obsidian `#09090a`, bone ink `#f4f1ee`, warm grey, hairline borders,
+lowercase mono labels, and crimson `#dc1f3a` used rarely — stop,
+errors, the caret. over that, macos glass: translucent frosted
+surfaces, vibrancy ribbon, 24px radii, top-edge highlight, soft
+shadow. true backdrop blur comes from your compositor (picom /
+xfce compositor); without one, layered translucency still reads
+as frosted glass.
 
-| OLED Dark Provider Dropdown | Streaming Voice Steerer (`166 µs` Qasida) |
+- **states, one colour + one word each:** idle · listening (teal) ·
+  thinking (violet, shimmer) · acting (blue) · done (green) ·
+  blocked (amber) · error (crimson). never colour alone.
+- **motion:** spring expand/collapse, reactive waveform,
+  thinking shimmer. `DIVE_REDUCED_MOTION=1` (or gtk animations
+  off) makes it still.
+- **timeline as story cards:** route › endorse › exec › watch,
+  with ✓ / ! / × glyphs and timings — not log text.
+- **empty state:** three steps, one-tap `start offline · mock`,
+  or `choose provider` (20 presets, behind ⋯ with live/--yes/
+  verify and the quick tools).
+- **keyboard first:** `alt+space` expand/collapse · `enter` send ·
+  `esc` stop or collapse · `ctrl+q` quit. bind `dive-hotkey`
+  to alt+space in your wm for the global toggle.
+- **accessible:** named controls with tooltips, visible focus
+  rings, 32–48px targets, high-contrast bone-on-obsidian text.
+- rendered in **blood 0.0.28 + cairo/gtk3 ffi** (`dive_ui`),
+  safety and routing in **qasida 3.0.1** — other languages only
+  where the platform demands it (c gtk glue, shell packaging).
+
+| hero surface | tools behind ⋯ |
 |---|---|
-| ![Provider Dropdown](docs/screenshots/notch-v07-providers.png) | ![Streaming Voice Steerer](docs/screenshots/notch-v06-steer.png) |
+| ![hero surface](docs/screenshots/notch-v09-expanded.png) | ![tools drawer](docs/screenshots/notch-v09-tools.png) |
 
-| Warm MIT-SHM Watch (`2.06 ms` grab + `368 µs` CV) | Acting Island (`dive_ui --acting`) |
+| acting island | provider dropdown |
 |---|---|
-| ![Warm MIT-SHM Watch](docs/screenshots/notch-v06-watch-warm.png) | ![Acting Dynamic Notch](docs/screenshots/notch-acting.png) |
+| ![acting island](docs/screenshots/notch-v09-acting.png) | ![provider dropdown](docs/screenshots/notch-v07-providers.png) |
 
 ---
 
@@ -198,7 +224,7 @@ dive_agent trace 10                      # recent structured JSONL latency trace
 dive_ui --orb                            # tiny floating mini avatar pill
 dive_ui --notch                          # compact top-center pill
 dive_ui --acting --goal "Draw a house" --caption "Drawing roof"
-dive_ui --expanded                       # full 840px drawer (Verify toggle, 8 chips, 20 providers)
+dive_ui --expanded                       # hero surface; ⋯ opens provider/toggles/tools (DIVE_UI_TOOLS=1 opens at launch)
 pkill -USR1 -x dive_ui                   # toggle expanded/collapsed
 ```
 
@@ -206,10 +232,10 @@ pkill -USR1 -x dive_ui                   # toggle expanded/collapsed
 
 ## Xfce / `mint-blood-suite` Hotkey & Autostart Setup
 
-1. **Global toggle hotkey (`Super+Space`):**
+1. **Global toggle hotkey (`Alt+Space`, or `Super+Space` if your wm reserves alt):**
    - Open **Settings → Keyboard → Application Shortcuts → Add**
    - Command: `/usr/local/bin/dive-hotkey`
-   - Shortcut: `Super+Space` (launches `dive_ui` if closed, or toggles via `SIGUSR1` if already running!)
+   - Shortcut: `Alt+Space` (launches `dive_ui` if closed, or toggles via `SIGUSR1` if already running; inside the notch, alt+space expands/collapses, enter sends, esc stops)
 2. **Optional autostart in mini orb mode:**
    ```bash
    mkdir -p ~/.config/autostart

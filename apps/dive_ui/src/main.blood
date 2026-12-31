@@ -10,32 +10,60 @@ fn bs(s: str) -> Vec<u8> {
     std.bytes.of_str(s)
 }
 
-// OLED pitch-black Dynamic Notch styling matching BUADive's notch-action.png,
-// paired with subtle OpenAI Skydive / Muse aurora accents.
+// Design system v0.9 — Blood site identity (blood-lang.org: obsidian
+// #09090a, elevated #121215/#19191d, hairline #2a2a30, bone ink #f4f1ee,
+// warm grey, crimson #dc1f3a used rarely, lowercase mono labels) blended
+// with macOS glass: translucent frosted surfaces, vibrancy ribbon, large
+// radii, top-edge highlight. True backdrop blur needs a compositor
+// (picom/Xfce compositor); without one the layered translucency +
+// inset highlight still reads as frosted glass over the desktop.
+// Spacing follows an 8px grid; type scale 11/13/15/20/24.
 fn notch_css() -> str {
-    "#dive-pill { background-color: #050507; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 18px; padding: 0px; }
-#dive-inner { padding: 12px 16px 14px 16px; }
-.dive-goal { color: #f4f4f5; font-size: 13.5px; font-weight: 500; }
-.dive-caption { color: #ffffff; font-size: 20px; font-weight: 700; padding: 10px 8px 4px 8px; }
-.dive-stop-circle { background-image: none; background-color: #1c1c21; color: #f05a5a; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 999px; font-size: 11px; padding: 0px; min-width: 28px; min-height: 28px; box-shadow: none; }
-.dive-stop-circle:hover { background-image: none; background-color: #2f171a; color: #ff6b6b; }
-#dive-entry { background-image: none; background-color: #111116; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 10px; padding: 7px 12px; font-size: 12px; box-shadow: none; }
-#dive-entry:focus { border-color: #60a5fa; }
-.dive-chk { color: #d4d4d8; font-size: 11px; }
-.dive-chip { background-image: none; background-color: #18181f; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 999px; padding: 3px 8px; font-size: 10px; font-weight: 600; box-shadow: none; text-shadow: none; }
-.dive-chip:hover { background-image: none; background-color: #272732; color: #ffffff; border-color: rgba(255, 255, 255, 0.25); }
-.stage-idle { background-color: #111116; color: #71717a; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 3px 8px; font-family: monospace; font-size: 10px; font-weight: 600; }
-.stage-ok { background-color: #0b231b; color: #6ee7b7; border: 1px solid rgba(110,231,183,0.35); border-radius: 8px; padding: 3px 8px; font-family: monospace; font-size: 10px; font-weight: 600; }
-.stage-block { background-color: #2a1c08; color: #fcd34d; border: 1px solid rgba(252,211,77,0.40); border-radius: 8px; padding: 3px 8px; font-family: monospace; font-size: 10px; font-weight: 600; }
-.stage-err { background-color: #2b1114; color: #fca5a5; border: 1px solid rgba(252,165,165,0.40); border-radius: 8px; padding: 3px 8px; font-family: monospace; font-size: 10px; font-weight: 600; }
-.stage-arrow { color: #52525b; font-size: 10px; }
-#dive-output, #dive-output text { background-image: none; background-color: #09090d; color: #e4e4e7; font-family: monospace; font-size: 11px; padding: 6px; }
-#dive-prov button { background-image: none; background-color: #18181f; color: #e4e4e7; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; padding: 2px 7px; font-size: 10.5px; }
-menu, popover, .popup { background-image: none; background-color: #111116; color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; }
-menuitem { background-image: none; background-color: transparent; color: #f4f4f5; padding: 4px 10px; font-size: 11px; }
-menuitem:hover { background-color: #2563eb; color: #ffffff; }
-.dive-meta { color: #71717a; font-size: 10px; padding-top: 2px; }
-scrolledwindow { background-color: #09090d; border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 10px; }"
+    "window { background-color: transparent; }
+#dive-pill { background-color: rgba(14, 14, 16, 0.86); background-image: linear-gradient(to bottom, rgba(255,255,255,0.07), rgba(255,255,255,0.015) 38%, rgba(0,0,0,0.10)); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 24px; padding: 0px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.22), inset 0 -1px 0 rgba(0,0,0,0.45), 0 24px 64px rgba(0,0,0,0.55), 0 4px 16px rgba(0,0,0,0.40); }
+#dive-inner { padding: 16px 20px 20px 20px; }
+.dive-kicker { color: #c9c2bb; font-family: monospace; font-size: 10px; font-weight: 600; letter-spacing: 1.6px; }
+.dive-goal { color: #f4f1ee; font-size: 15px; font-weight: 600; }
+.dive-caption { color: #f4f1ee; font-size: 24px; font-weight: 700; padding: 8px 8px 0px 8px; }
+.dive-sub { color: #c9c2bb; font-size: 12px; }
+.dive-stop-circle { background-image: none; background-color: rgba(220,31,58,0.14); color: #ff8fa0; border: 1px solid rgba(220,31,58,0.42); border-radius: 999px; font-size: 11px; padding: 0px; min-width: 36px; min-height: 36px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.18); }
+.dive-stop-circle:hover { background-image: none; background-color: rgba(220,31,58,0.30); color: #ffffff; }
+.dive-stop-circle:focus, .dive-chip:focus, .dive-icon-btn:focus, .dive-primary:focus { border-color: #f4f1ee; box-shadow: 0 0 0 3px rgba(244,241,238,0.35); }
+.dive-icon-btn { background-image: none; background-color: rgba(255,255,255,0.07); color: #f4f1ee; border: 1px solid rgba(255,255,255,0.16); border-radius: 999px; font-size: 15px; font-weight: 700; padding: 0px; min-width: 36px; min-height: 36px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.20); }
+.dive-icon-btn:hover { background-image: none; background-color: rgba(255,255,255,0.14); }
+.dive-mic { background-image: none; background-color: rgba(255,255,255,0.07); color: #f4f1ee; border: 1px solid rgba(255,255,255,0.16); border-radius: 14px; font-size: 12px; font-weight: 600; padding: 0px 14px; min-height: 48px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.20); }
+.dive-mic:hover { background-image: none; background-color: rgba(255,255,255,0.14); }
+.dive-mic:focus { border-color: #f4f1ee; box-shadow: 0 0 0 3px rgba(244,241,238,0.35); }
+.dive-primary { background-image: none; background-color: #f4f1ee; color: #111113; border: 1px solid rgba(255,255,255,0.65); border-radius: 12px; font-size: 12px; font-weight: 700; padding: 8px 14px; min-height: 36px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 6px 18px rgba(0,0,0,0.35); }
+.dive-primary:hover { background-image: none; background-color: #ffffff; }
+#dive-entry { background-image: none; background-color: rgba(255,255,255,0.065); color: #f4f1ee; caret-color: #dc1f3a; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 14px; padding: 12px 16px; font-size: 14px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), inset 0 2px 8px rgba(0,0,0,0.28); }
+#dive-entry:focus { border-color: rgba(244,241,238,0.85); box-shadow: 0 0 0 3px rgba(244,241,238,0.28), inset 0 1px 0 rgba(255,255,255,0.18); }
+#dive-entry placeholder { color: #a8a195; }
+#dive-entry selection { background-color: rgba(220,31,58,0.55); color: #ffffff; }
+.dive-chk { color: #e8e2da; font-size: 12px; padding: 4px; }
+.dive-chk:focus { box-shadow: 0 0 0 3px rgba(244,241,238,0.35); border-radius: 8px; }
+.dive-chip { background-image: none; background-color: rgba(255,255,255,0.06); color: #f4f1ee; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 999px; padding: 6px 12px; min-height: 32px; font-size: 11px; font-weight: 600; box-shadow: inset 0 1px 0 rgba(255,255,255,0.16); text-shadow: none; }
+.dive-chip:hover { background-image: none; background-color: rgba(255,255,255,0.13); color: #ffffff; border-color: rgba(255, 255, 255, 0.30); }
+.dive-card { background-color: rgba(255,255,255,0.045); background-image: linear-gradient(to bottom, rgba(255,255,255,0.055), rgba(255,255,255,0.012)); border: 1px solid rgba(255,255,255,0.12); border-radius: 16px; padding: 16px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.16); }
+.dive-card-title { color: #f4f1ee; font-size: 13px; font-weight: 700; }
+.dive-card-body { color: #d8d1c9; font-size: 12px; }
+.dive-step-num { color: #ff8fa0; font-family: monospace; font-size: 11px; font-weight: 700; }
+.stage-card { background-color: rgba(255,255,255,0.045); border: 1px solid rgba(255,255,255,0.12); border-radius: 16px; padding: 12px 16px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.14); }
+.stage-title { color: #c9c2bb; font-family: monospace; font-size: 10px; font-weight: 700; letter-spacing: 1.4px; }
+.stage-idle { color: #d8d1c9; font-family: monospace; font-size: 11px; font-weight: 600; }
+.stage-ok { color: #7ee2b8; font-family: monospace; font-size: 11px; font-weight: 700; }
+.stage-block { color: #ffd479; font-family: monospace; font-size: 11px; font-weight: 700; }
+.stage-err { color: #ff9aa8; font-family: monospace; font-size: 11px; font-weight: 700; }
+.stage-arrow { color: #8f8880; font-size: 12px; }
+#dive-output, #dive-output text { background-image: none; background-color: rgba(6,6,8,0.55); color: #ece7df; font-family: monospace; font-size: 11.5px; padding: 8px; }
+#dive-prov button { background-image: none; background-color: rgba(255,255,255,0.07); color: #f4f1ee; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 12px; padding: 6px 12px; min-height: 32px; font-size: 12px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.16); }
+#dive-prov button:focus { border-color: #f4f1ee; box-shadow: 0 0 0 3px rgba(244,241,238,0.35); }
+menu, popover, .popup { background-image: none; background-color: rgba(20,20,23,0.96); color: #f4f1ee; border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 14px; box-shadow: 0 18px 48px rgba(0,0,0,0.55), inset 0 1px 0 rgba(255,255,255,0.18); padding: 6px; }
+menuitem { background-image: none; background-color: transparent; color: #f4f1ee; border-radius: 8px; padding: 6px 12px; font-size: 12px; }
+menuitem:hover { background-color: rgba(255,255,255,0.12); color: #ffffff; }
+.dive-meta { color: #bdb5ac; font-family: monospace; font-size: 10.5px; padding-top: 4px; }
+scrolledwindow { background-color: rgba(6,6,8,0.45); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 16px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.10); }
+scrollbar slider { background-color: rgba(255,255,255,0.28); border-radius: 999px; min-width: 6px; min-height: 6px; }"
 }
 
 fn find_agent_bin() -> str needs { std.sys.Env, std.sys.Fs } {
@@ -69,8 +97,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     let args = std.os.args()
     // mode: 0 = compact pill, 1 = expanded command drawer, 2 = acting showcase card, 3 = mini avatar orb
     let mode: i32 = 0
-    let goal = "Ask Dive or steer mid-task"
-    let caption = "Ready for voice or text commands"
+    let goal = "ask dive, or steer mid-task."
+    let caption = "ready."
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -82,7 +110,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             i += 1
         } else if a == "--orb" {
             mode = 3
-            goal = "Dive"
+            goal = "dive"
             i += 1
         } else if a == "--goal" && i + 1 < args.len() {
             goal = args[i + 1].clone()
@@ -92,7 +120,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             i += 2
         } else if a == "--help" || a == "-h" {
             try {
-                std.sys.Stdio.write_out("dive_ui — Native Blood 0.0.28 + GTK3 Dynamic Notch & Avatar HUD\nUsage: dive_ui [--notch | --orb | --acting | --expanded] [--goal TEXT] [--caption TEXT]\n")?
+                std.sys.Stdio.write_out("dive_ui — blood + qasida dynamic notch.\nusage: dive_ui [--notch | --orb | --acting | --expanded] [--goal TEXT] [--caption TEXT]\nkeys: alt+space expand/collapse · enter send · esc stop/collapse · ctrl+q quit\nenv: DIVE_REDUCED_MOTION=1 disables spring/shimmer motion\n")?
             } catch {
                 std.sys.IoError { .. } => {
                     std.sys.Stdio.eprintln("warn: stdout write failed")
@@ -114,7 +142,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         let init_text = if mode == 1 {
             read_doctor_banner(agent_bin)
         } else {
-            "Ready. Type a command or click Doctor / Pointer / Windows / Bench / Trace."
+            "ready — type below, press enter. tools live behind the ⋯ button."
         }
 
         let css_bytes = bs(notch_css())
