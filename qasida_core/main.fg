@@ -310,7 +310,21 @@ fn run_selftest() -> int {
     assert(!has_substring(sum1, "hunter2"), "secret must not persist into summary");
     assert(len(summarise_context(ctx, 120)) <= 120, "summary must respect budget");
 
-    println("SELFTEST\tOK\tchecks=44");
+    // 10. Timeline export gate (parity slice 5): format/window/step
+    // bounded, output path is a timeline file in a safe location only.
+    assert(validate_action("export_format", "md").allowed, "md export must be endorsed");
+    assert(!validate_action("export_format", "yaml").allowed, "yaml export must be denied");
+    assert(validate_action("export_limit", "50").allowed, "50-step window must be endorsed");
+    assert(!validate_action("export_limit", "999999").allowed, "unbounded export window must be denied");
+    assert(validate_action("export_step", "3").allowed, "step 3 copy must be endorsed");
+    assert(validate_action("export_path", "run-timeline.md").allowed, "relative timeline path must be endorsed");
+    assert(validate_action("export_path", "/tmp/run.json").allowed, "tmp json path must be endorsed");
+    assert(!validate_action("export_path", "/etc/run.json").allowed, "system path export must be denied");
+    assert(!validate_action("export_path", "../run.md").allowed, "traversal export path must be denied");
+    assert(!validate_action("export_path", "/home/u/.ssh/run.md").allowed, "credential-dir export must be denied");
+    assert(!validate_action("export_path", "run.md.sh").allowed, "non-timeline suffix must be denied");
+
+    println("SELFTEST\tOK\tchecks=55");
     return 0;
 }
 

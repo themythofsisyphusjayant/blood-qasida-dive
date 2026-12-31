@@ -241,6 +241,13 @@ dive_agent warm-bench
 dive_agent glide 640 512 8               # smooth ease-out cursor motion
 dive_agent watch 6 50 2                  # warm MIT-SHM + Sobel CV settle loop
 dive_agent trace 10                      # recent structured JSONL latency trace
+# Timeline export: run log -> Markdown/JSON, copy one step, replay.
+# Faithful by default (private, like the trace); --redact for sharing
+# runs summaries through the Qasida redaction gate first.
+dive_agent export --md --out run-timeline.md
+dive_agent export --json --limit 50 --out run-timeline.json
+dive_agent export --step 3 --copy        # one step to clipboard (xclip/xsel/wl-copy)
+dive_agent replay run-timeline.md        # re-reads export, compares step-for-step
 
 # Floating Dynamic Notch & Avatar HUD modes
 dive_ui --orb                            # tiny floating mini avatar pill

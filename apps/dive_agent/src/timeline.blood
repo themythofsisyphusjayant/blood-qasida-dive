@@ -1,0 +1,313 @@
+namespace dive_agent
+
+// Timeline export (parity slice 5): the run log is the trace JSONL
+// written by append_trace. Export renders it as a Markdown timeline or
+// structured JSON; every step carries a one-line copy text, and both
+// formats embed the canonical step lines so `replay` can re-read the
+// exported file and compare it against the run log step-for-step.
+// Export is faithful by default (treat the file as private, like the
+// trace itself); `--redact` runs summaries through the Qasida
+// redaction gate first, for sharing.
+
+pub struct TimelineStep {
+    pub step: u64
+    pub ts_ms: u64
+    pub rev: u64
+    pub stage: str
+    pub summary: str
+    pub qasida_us: u64
+    pub tool_us: u64
+    pub model_us: u64
+    pub ok: bool
+}
+
+pub struct Timeline {
+    pub steps: Vec<TimelineStep>
+    pub skipped: u64
+}
+
+// Char slices of a string, boundary-safe for unicode summaries
+// (byte-index slicing traps on a non-boundary index).
+fn char_slices(s: str) -> Vec<str> {
+    let bounds: Vec<u64> = [0]
+    for i in 1..s.len() {
+        if s.is_char_boundary(i) {
+            bounds.push(i)
+        }
+    }
+    bounds.push(s.len())
+    let out: Vec<str> = []
+    for k in 0..(bounds.len() - 1) {
+        if bounds[k] < bounds[k + 1] {
+            out.push(s[bounds[k]..bounds[k + 1]].clone())
+        }
+    }
+    out
+}
+
+fn json_u64_field(line: str, key: str) -> (bool, u64) {
+    let at = line.find(key) catch {
+        NotFound { .. } => return (false, 0)
+    }
+    // Tolerate `"key": 123` spacing from re-serialised exports.
+    let rest = line[(at + key.len())..line.len()].trim()
+    let digits: str = ""
+    for c in char_slices(rest) {
+        if !"0123456789".contains(c) {
+            break
+        }
+        digits.push(c)
+    }
+    if digits.is_empty() {
+        return (false, 0)
+    }
+    let n = std.num.parse_u64(digits) catch {
+        std.Malformed { .. } => return (false, 0)
+        std.Overflow { .. } => return (false, 0)
+    }
+    (true, n)
+}
+
+// JSON string field with the escapes json_escape emits (\" \\ \n \r \t).
+// Key includes the colon (`"stage":`); spacing before the opening
+// quote is tolerated. Returns (found, value); an empty summary is a
+// found empty string.
+fn json_str_field(line: str, key: str) -> (bool, str) {
+    let at = line.find(key) catch {
+        NotFound { .. } => return (false, "")
+    }
+    let rest = line[(at + key.len())..line.len()].trim()
+    if !rest.starts_with("\"") {
+        return (false, "")
+    }
+    let rest = rest[1..rest.len()]
+    let out: str = ""
+    let escaped = false
+    // Char-wise, not byte-wise: summaries may carry unicode, and
+    // byte slicing traps on a non-boundary index.
+    for c in char_slices(rest) {
+        if escaped {
+            if c == "n" {
+                out.push("\n")
+            } else if c == "r" {
+                out.push("\r")
+            } else if c == "t" {
+                out.push("\t")
+            } else {
+                // \" and \\ (and any other escaped char) are literal.
+                out.push(c)
+            }
+            escaped = false
+            continue
+        }
+        if c == "\"" {
+            return (true, out)
+        }
+        if c == "\\" {
+            escaped = true
+            continue
+        }
+        out.push(c)
+    }
+    (false, "")
+}
+
+// One trace/export step line -> TimelineStep. Trace lines carry
+// ts_ms/rev/stage/summary/...; exported step lines add "step"/"copy"
+// with the same field names, so one parser serves both. Malformed
+// lines (no stage, no ts_ms, no summary field) return .None and are
+// counted as skipped by the caller, never silently invented.
+pub fn parse_step_line(line: str) -> Option<TimelineStep> {
+    let t = line.trim()
+    if !t.starts_with("{") {
+        return .None
+    }
+    let (has_ts, ts_ms) = json_u64_field(t, "\"ts_ms\":")
+    let (_, rev) = json_u64_field(t, "\"rev\":")
+    let (has_stage, stage) = json_str_field(t, "\"stage\":")
+    let (has_summary, summary) = json_str_field(t, "\"summary\":")
+    if !has_ts || !has_stage || stage.is_empty() || !has_summary {
+        return .None
+    }
+    let (_, qasida_us) = json_u64_field(t, "\"qasida_us\":")
+    let (_, tool_us) = json_u64_field(t, "\"tool_us\":")
+    let (_, model_us) = json_u64_field(t, "\"model_us\":")
+    .Some(TimelineStep {
+        step: 0,
+        ts_ms: ts_ms,
+        rev: rev,
+        stage: stage,
+        summary: summary,
+        qasida_us: qasida_us,
+        tool_us: tool_us,
+        model_us: model_us,
+        ok: t.contains("\"ok\":true") || t.contains("\"ok\": true"),
+    })
+}
+
+// Parse a run log, keeping the last `limit` steps (0 = all), renumbered
+// 1..N in run order. Copy-step numbers refer to this numbering.
+pub fn parse_timeline(raw: str, limit: u64) -> Timeline {
+    let all: Vec<TimelineStep> = []
+    let skipped: u64 = 0
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue
+        }
+        let parsed = parse_step_line(line)
+        if parsed is .Some(s) {
+            all.push(s)
+        } else {
+            skipped += 1
+        }
+    }
+    let start = if limit > 0 && all.len() > limit { all.len() - limit } else { 0 }
+    let steps: Vec<TimelineStep> = []
+    for i in start..all.len() {
+        let s = all[i].clone()
+        s.step = steps.len() + 1
+        steps.push(s)
+    }
+    Timeline { steps: steps, skipped: skipped }
+}
+
+// Re-read an exported file (Markdown or JSON): canonical step lines
+// are the only lines starting with '{' that parse as steps, in order.
+pub fn parse_replay(raw: str) -> Timeline {
+    let steps: Vec<TimelineStep> = []
+    let skipped: u64 = 0
+    for line in raw.lines() {
+        let t = line.trim()
+        if !t.starts_with("{") {
+            continue
+        }
+        // The JSON export's outer object and "steps" lines are not
+        // step lines; only lines carrying a stage claim to be steps.
+        if !t.contains("\"stage\":") {
+            continue
+        }
+        let parsed = parse_step_line(t)
+        if parsed is .Some(s) {
+            s.step = steps.len() + 1
+            steps.push(s)
+        } else {
+            skipped += 1
+        }
+    }
+    Timeline { steps: steps, skipped: skipped }
+}
+
+pub fn timeline_step_copy(s: TimelineStep) -> str {
+    "step ${s.step} [${s.stage}] ok=${s.ok} ts_ms=${s.ts_ms} rev=${s.rev} qasida_us=${s.qasida_us} tool_us=${s.tool_us} model_us=${s.model_us} summary=\"${dive_core.json_escape(s.summary)}\""
+}
+
+pub fn timeline_step_json(s: TimelineStep) -> str {
+    "{\"step\":${s.step},\"ts_ms\":${s.ts_ms},\"rev\":${s.rev},\"stage\":\"${dive_core.json_escape(s.stage)}\",\"summary\":\"${dive_core.json_escape(s.summary)}\",\"qasida_us\":${s.qasida_us},\"tool_us\":${s.tool_us},\"model_us\":${s.model_us},\"ok\":${s.ok},\"copy\":\"${dive_core.json_escape(timeline_step_copy(s))}\"}"
+}
+
+pub fn timeline_steps_equal(a: TimelineStep, b: TimelineStep) -> bool {
+    a.ts_ms == b.ts_ms && a.rev == b.rev && a.stage == b.stage
+        && a.summary == b.summary && a.qasida_us == b.qasida_us
+        && a.tool_us == b.tool_us && a.model_us == b.model_us
+        && a.ok == b.ok
+}
+
+// First index where two timelines diverge, or 0 when they match
+// step-for-step (count included). Step numbers are positional, so
+// content fields decide.
+pub fn timeline_first_divergence(a: Timeline, b: Timeline) -> u64 {
+    let n = if a.steps.len() < b.steps.len() { a.steps.len() } else { b.steps.len() }
+    for i in 0..n {
+        if !timeline_steps_equal(a.steps[i], b.steps[i]) {
+            return i + 1
+        }
+    }
+    if a.steps.len() != b.steps.len() {
+        return n + 1
+    }
+    0
+}
+
+pub fn export_timeline_json(tl: Timeline, source: str, redacted: bool) -> str {
+    let out: str = "{\n  \"format\": \"blood-qasida-dive/timeline\",\n  \"version\": 1,\n  \"source\": \"${dive_core.json_escape(source)}\",\n  \"redacted\": ${redacted},\n  \"step_count\": ${tl.steps.len()},\n  \"skipped_lines\": ${tl.skipped},\n  \"steps\": [\n"
+    for i in 0..tl.steps.len() {
+        let comma = if i + 1 < tl.steps.len() { "," } else { "" }
+        out.push("    ${timeline_step_json(tl.steps[i])}${comma}\n")
+    }
+    out.push("  ]\n}\n")
+    out
+}
+
+pub fn export_timeline_md(tl: Timeline, source: str, redacted: bool) -> str {
+    let out: str = "# blood-qasida-dive run timeline\n\n- source: `${source}`\n- steps: ${tl.steps.len()}\n- skipped malformed lines: ${tl.skipped}\n- redacted: ${redacted}\n\n## Timeline\n"
+    for s in tl.steps {
+        let state = if s.ok { "ok" } else { "failed" }
+        out.push("\n### Step ${s.step} — ${s.stage} (${state})\n\n")
+        out.push("- ts_ms: ${s.ts_ms} · rev: ${s.rev} · qasida_us: ${s.qasida_us} · tool_us: ${s.tool_us} · model_us: ${s.model_us}\n")
+        let flat_summary = s.summary.replace("\n", " ")
+        out.push("- summary: ${flat_summary}\n\n")
+        out.push("Copy step ${s.step}:\n\n```text\n${timeline_step_copy(s)}\n```\n")
+    }
+    out.push("\n## Replay data\n\nCanonical step lines; `dive_agent replay <this-file>` re-reads them and compares against the run log step-for-step.\n\n```jsonl\n")
+    for s in tl.steps {
+        out.push("${timeline_step_json(s)}\n")
+    }
+    out.push("```\n")
+    out
+}
+
+// Copy one step to the desktop clipboard (xclip/xsel on X11, wl-copy
+// on Wayland) via stdin argv only, 5s timeout guard like the provider
+// keeper. Returns the tool used, or "" when no clipboard tool works
+// (headless/CI) — the caller still prints the copy text, so a failed
+// clipboard is reported, never faked.
+pub fn copy_text_to_clipboard(text: str) -> str needs { std.sys.Process } {
+    let candidates: Vec<(str, Vec<str>)> = [
+        ("xclip", ["-selection", "clipboard"]),
+        ("xsel", ["--clipboard", "--input"]),
+        ("wl-copy", []),
+    ]
+    for (tool, tool_args) in candidates {
+        if !which_ok(tool) {
+            continue
+        }
+        let copied = try {
+            let cmd = std.sys.command("timeout")
+            let args: Vec<str> = ["5", tool.clone()]
+            for a in tool_args {
+                args.push(a.clone())
+            }
+            cmd.args = args
+            let opts = std.sys.SpawnOptions {
+                stdin: .Pipe,
+                stdout: .Null,
+                stderr: .Null,
+                own_group: false,
+                reset_sigpipe: true,
+                detached: false,
+            }
+            let child = std.sys.spawn_io(cmd, opts)?
+            let wrote = try {
+                child.write_all(std.bytes.of_str(text).view_of())?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+            child.close_stdin()
+            let out = child.close() catch {
+                std.sys.IoError { .. } => std.sys.Output { status: std.sys.Exit.Code { code: 1 }, stdout: "", stderr: "" }
+            }
+            let exited_ok = match out.status {
+                std.sys.Exit.Code { code } => code == 0
+                _ => false
+            }
+            wrote && exited_ok
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if copied {
+            return tool.clone()
+        }
+    }
+    ""
+}

@@ -101,7 +101,8 @@ pub fn default_config() -> DiveConfig needs { std.sys.Env, std.sys.Fs, std.sys.P
     let prov = std.sys.Env.var("DIVE_PROVIDER") ?? "mock"
     let model = std.sys.Env.var("DIVE_MODEL") ?? "gemini-helium-low"
     let base = std.sys.Env.var("DIVE_API_BASE") ?? "https://api.openai.com/v1"
-    let trace = std.path.join(home, ".cache/blood-qasida-dive/trace.jsonl")
+    let trace_env = std.sys.Env.var("DIVE_TRACE_PATH") ?? ""
+    let trace = if trace_env.is_empty() { std.path.join(home, ".cache/blood-qasida-dive/trace.jsonl") } else { trace_env }
     DiveConfig {
         qasida_bin: qbin,
         provider: prov,

@@ -271,6 +271,58 @@ fn is_valid_pointer_question(v: str) -> bool {
     return !has_shell_metachar(v);
 }
 
+// Timeline export (parity slice 5): format, window size, and the step
+// being copied are gated before Blood reads the run log or writes a file.
+fn is_valid_export_format(v: str) -> bool {
+    return v == "md" || v == "json";
+}
+
+fn is_valid_export_limit(v: str) -> bool {
+    return is_digits_in_range(v, 1, 10000);
+}
+
+fn is_valid_export_step(v: str) -> bool {
+    return is_digits_in_range(v, 1, 100000);
+}
+
+// Export/replay paths: a timeline file only (.md/.json/.jsonl), in the
+// working directory, home, or /tmp — never a system or credential path,
+// never traversal. The value only ever travels as one argv/path, but a
+// crafted path must not turn export into an arbitrary-file overwrite.
+fn is_valid_export_path(v: str) -> bool {
+    if len(v) == 0 || len(v) > 512 {
+        return false;
+    }
+    if has_shell_metachar(v) || has_substring(v, "..") {
+        return false;
+    }
+    let lower: str = ascii_lower(v);
+    if has_substring(lower, ".ssh")
+        || has_substring(lower, ".gnupg")
+        || has_substring(lower, ".aws")
+        || has_substring(lower, "id_rsa") {
+        return false;
+    }
+    let ext_ok: bool = has_substring(lower, ".md")
+        || has_substring(lower, ".json");
+    if !ext_ok {
+        return false;
+    }
+    // Extension must be the suffix, not a mid-name decoration
+    // ("run.md.sh" and "run.json.bak" are not timeline files).
+    let n: int = len(lower);
+    let suffix_ok: bool = (n >= 4 && substr(lower, n - 3, 3) == ".md")
+        || (n >= 6 && substr(lower, n - 5, 5) == ".json")
+        || (n >= 7 && substr(lower, n - 6, 6) == ".jsonl");
+    if !suffix_ok {
+        return false;
+    }
+    if starts_with(v, "/") {
+        return starts_with(v, "/home/") || starts_with(v, "/tmp/");
+    }
+    return true;
+}
+
 // Redaction gate (parity slice 3): pointer context (window title, element
 // label) is screen data and may carry emails, tokens, OTPs, or paths. It
 // must pass through here before Blood puts it in a planner prompt. This is
@@ -531,6 +583,34 @@ fn validate_action(kind: str, raw_value: str) -> SafetyVerdict {
             return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_pointer_question" };
         }
         return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_pointer_question" };
+    }
+    if kind == "export_format" {
+        if is_valid_export_format(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_export_format);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_export_format" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_export_format" };
+    }
+    if kind == "export_limit" {
+        if is_valid_export_limit(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_export_limit);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_export_limit" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "export_limit_out_of_range" };
+    }
+    if kind == "export_step" {
+        if is_valid_export_step(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_export_step);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_export_step" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "export_step_out_of_range" };
+    }
+    if kind == "export_path" {
+        if is_valid_export_path(tainted.value) {
+            let safe: str = endorse(tainted, is_valid_export_path);
+            return SafetyVerdict { allowed: true, action_kind: kind, endorsed_value: safe, reason: "valid_export_path" };
+        }
+        return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "invalid_export_path" };
     }
     // Raw shell execution is always denied by default in the Qasida safety gate
     return SafetyVerdict { allowed: false, action_kind: kind, endorsed_value: "", reason: "denied_action_kind" };

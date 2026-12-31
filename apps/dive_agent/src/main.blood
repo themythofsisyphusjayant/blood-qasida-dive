@@ -571,6 +571,282 @@ priv fn cmd_repl(cfg: dive_core.DiveConfig, auto_approve: bool, framed: bool, ve
     dive_core.worker_close(move worker)
 }
 
+// Timeline export + replay (parity slice 5). Options are Qasida-gated
+// (export_format/export_limit/export_step/export_path) before Blood
+// reads the run log or writes anything.
+fn export_gate(cfg: dive_core.DiveConfig, prefix: str, kind: str, value: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let v = dive_core.qasida_validate(cfg.qasida_bin, kind, value)
+    if !v.allowed {
+        println_out("${prefix}_DENIED gate=${kind} reason=${v.reason}")
+        return false
+    }
+    true
+}
+
+fn load_timeline(cfg: dive_core.DiveConfig, prefix: str, trace_path: str, limit: u64, redact: bool) -> Option<Timeline> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let path = expand_tilde(trace_path)
+    let exists = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false
+    }
+    if !exists {
+        println_out("${prefix}_ERROR trace_not_found trace=${trace_path}")
+        return .None
+    }
+    let tl = parse_timeline(dive_core.read_text_or(path, ""), limit)
+    if tl.steps.len() == 0 {
+        println_out("${prefix}_ERROR no_steps trace=${trace_path} skipped=${tl.skipped}")
+        return .None
+    }
+    if !redact {
+        return .Some(tl)
+    }
+    // Sharing mode: summaries pass the Qasida redaction gate, fail
+    // closed if the gate cannot answer.
+    let steps: Vec<TimelineStep> = []
+    for s in tl.steps {
+        let redacted = dive_core.qasida_redact(cfg.qasida_bin, s.summary)
+        if redacted is .Some(clean) {
+            let step = s.clone()
+            step.summary = clean
+            steps.push(step)
+        } else {
+            println_out("${prefix}_DENIED gate=redact reason=redact_unavailable")
+            return .None
+        }
+    }
+    .Some(Timeline { steps: steps, skipped: tl.skipped })
+}
+
+fn timeline_source_label(trace_path: str) -> str {
+    let parts = trace_path.split("/")
+    if parts.len() == 0 {
+        return trace_path.clone()
+    }
+    parts[parts.len() - 1].clone()
+}
+
+fn cmd_export(cfg: dive_core.DiveConfig, args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let format = "md"
+    let out_path = ""
+    let trace_path = cfg.trace_path.clone()
+    let trace_explicit = false
+    let limit_raw = ""
+    let step_raw = ""
+    let copy = false
+    let redact = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--md" {
+            format = "md"
+            i += 1
+        } else if a == "--json" {
+            format = "json"
+            i += 1
+        } else if a == "--copy" {
+            copy = true
+            i += 1
+        } else if a == "--redact" {
+            redact = true
+            i += 1
+        } else if (a == "--out" || a == "--trace" || a == "--limit" || a == "--step") && i + 1 < args.len() {
+            if a == "--out" { out_path = args[i + 1].clone() }
+            if a == "--trace" {
+                trace_path = args[i + 1].clone()
+                trace_explicit = true
+            }
+            if a == "--limit" { limit_raw = args[i + 1].clone() }
+            if a == "--step" { step_raw = args[i + 1].clone() }
+            i += 2
+        } else {
+            std.sys.Stdio.eprintln("usage: dive_agent export [--md|--json] [--out <file>] [--trace <trace.jsonl>] [--limit N] [--redact]")
+            std.sys.Stdio.eprintln("       dive_agent export --step N [--copy] [--trace <trace.jsonl>] [--limit N] [--redact]")
+            return 2
+        }
+    }
+    if copy && step_raw.is_empty() {
+        std.sys.Stdio.eprintln("usage: dive_agent export --step N --copy")
+        return 2
+    }
+    if !step_raw.is_empty() && !out_path.is_empty() {
+        std.sys.Stdio.eprintln("usage: --step copies/prints one step; --out exports the whole timeline")
+        return 2
+    }
+    if !export_gate(cfg, "EXPORT", "export_format", format) {
+        return 2
+    }
+    let limit: u64 = 0
+    if !limit_raw.is_empty() {
+        if !export_gate(cfg, "EXPORT", "export_limit", limit_raw) {
+            return 2
+        }
+        limit = std.num.parse_u64(limit_raw) catch {
+            std.Malformed { .. } => 0
+            std.Overflow { .. } => 0
+        }
+    }
+    let step_no: u64 = 0
+    if !step_raw.is_empty() {
+        if !export_gate(cfg, "EXPORT", "export_step", step_raw) {
+            return 2
+        }
+        step_no = std.num.parse_u64(step_raw) catch {
+            std.Malformed { .. } => 0
+            std.Overflow { .. } => 0
+        }
+    }
+    if trace_explicit && !export_gate(cfg, "EXPORT", "export_path", trace_path) {
+        return 2
+    }
+    if !out_path.is_empty() {
+        if !export_gate(cfg, "EXPORT", "export_path", out_path) {
+            return 2
+        }
+        let ext = if format == "md" { ".md" } else { ".json" }
+        if out_path.len() < ext.len() || out_path[(out_path.len() - ext.len())..out_path.len()] != ext {
+            println_out("EXPORT_DENIED gate=export_path reason=extension_mismatch format=${format} out=${out_path}")
+            return 2
+        }
+    }
+    let loaded = load_timeline(cfg, "EXPORT", trace_path, limit, redact)
+    let .Some(tl) = loaded else {
+        return 1
+    }
+    if step_no > 0 {
+        if step_no > tl.steps.len() {
+            println_out("EXPORT_ERROR step_out_of_range step=${step_no} steps=${tl.steps.len()}")
+            return 1
+        }
+        let text = timeline_step_copy(tl.steps[step_no - 1])
+        println_out(text)
+        if copy {
+            let tool = copy_text_to_clipboard(text)
+            if tool.is_empty() {
+                println_out("COPY_UNAVAILABLE step=${step_no} (no clipboard tool worked; copy text above)")
+                return 1
+            }
+            println_out("COPIED step=${step_no} via=${tool}")
+        }
+        return 0
+    }
+    let source = timeline_source_label(trace_path)
+    let rendered = if format == "json" { export_timeline_json(tl, source, redact) } else { export_timeline_md(tl, source, redact) }
+    if out_path.is_empty() {
+        println_out(rendered)
+        return 0
+    }
+    let dest = expand_tilde(out_path)
+    let parent = std.path.parent(dest) catch {
+        NotFound { .. } => "."
+    }
+    if !parent.is_empty() && parent != "." {
+        try {
+            if !std.sys.Fs.exists(parent)? {
+                std.sys.Fs.make_dir_all(parent)?
+            }
+        } catch {
+            std.sys.IoError { .. } => {
+                println_out("EXPORT_ERROR write_failed out=${out_path} reason=parent_dir")
+                return 1
+            }
+        }
+    }
+    try {
+        std.sys.write_text(dest, rendered)?
+    } catch {
+        std.sys.IoError { .. } => {
+            println_out("EXPORT_ERROR write_failed out=${out_path}")
+            return 1
+        }
+    }
+    println_out("EXPORT_OK format=${format} steps=${tl.steps.len()} skipped=${tl.skipped} redacted=${redact} out=${out_path}")
+    0
+}
+
+fn cmd_replay(cfg: dive_core.DiveConfig, args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let file = ""
+    let trace_path = cfg.trace_path.clone()
+    let trace_explicit = false
+    let limit_raw = ""
+    let redact = false
+    let compare = true
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--redact" {
+            redact = true
+            i += 1
+        } else if a == "--no-compare" {
+            compare = false
+            i += 1
+        } else if (a == "--trace" || a == "--limit") && i + 1 < args.len() {
+            if a == "--trace" {
+                trace_path = args[i + 1].clone()
+                trace_explicit = true
+            }
+            if a == "--limit" { limit_raw = args[i + 1].clone() }
+            i += 2
+        } else if file.is_empty() && !a.starts_with("--") {
+            file = a
+            i += 1
+        } else {
+            std.sys.Stdio.eprintln("usage: dive_agent replay <exported.md|exported.json> [--trace <trace.jsonl>] [--limit N] [--redact] [--no-compare]")
+            return 2
+        }
+    }
+    if file.is_empty() {
+        std.sys.Stdio.eprintln("usage: dive_agent replay <exported.md|exported.json> [--trace <trace.jsonl>] [--limit N] [--redact] [--no-compare]")
+        return 2
+    }
+    if !export_gate(cfg, "REPLAY", "export_path", file) {
+        return 2
+    }
+    if trace_explicit && !export_gate(cfg, "REPLAY", "export_path", trace_path) {
+        return 2
+    }
+    let limit: u64 = 0
+    if !limit_raw.is_empty() {
+        if !export_gate(cfg, "REPLAY", "export_limit", limit_raw) {
+            return 2
+        }
+        limit = std.num.parse_u64(limit_raw) catch {
+            std.Malformed { .. } => 0
+            std.Overflow { .. } => 0
+        }
+    }
+    let path = expand_tilde(file)
+    let exists = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false
+    }
+    if !exists {
+        println_out("REPLAY_ERROR file_not_found file=${file}")
+        return 1
+    }
+    let replayed = parse_replay(dive_core.read_text_or(path, ""))
+    if replayed.steps.len() == 0 {
+        println_out("REPLAY_ERROR no_steps file=${file} skipped=${replayed.skipped}")
+        return 1
+    }
+    for s in replayed.steps {
+        println_out("REPLAY step=${s.step} stage=${s.stage} ok=${s.ok} ts_ms=${s.ts_ms} rev=${s.rev} summary=\"${dive_core.json_escape(s.summary)}\"")
+    }
+    if !compare {
+        println_out("REPLAY_OK steps=${replayed.steps.len()} compared=false")
+        return 0
+    }
+    let loaded = load_timeline(cfg, "REPLAY", trace_path, limit, redact)
+    let .Some(tl) = loaded else {
+        return 1
+    }
+    let divergence = timeline_first_divergence(replayed, tl)
+    if divergence == 0 {
+        println_out("REPLAY_OK steps=${replayed.steps.len()} matched_trace=true")
+        return 0
+    }
+    println_out("REPLAY_MISMATCH step=${divergence} exported_steps=${replayed.steps.len()} trace_steps=${tl.steps.len()} (exported with --limit/--redact? pass the same flags to replay)")
+    1
+}
+
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
     let args = std.os.args()
     let cfg = dive_core.default_config()
@@ -603,6 +879,9 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         println_out("  dive_agent steer-exec [--stdin] [--tts] [--wake] [--live] [--yes] [--verify] \"open | snap left | stop\"")
         println_out("  dive_agent agenda-demo")
         println_out("  dive_agent trace [limit]")
+        println_out("  dive_agent export [--md|--json] [--out <file>] [--trace <trace.jsonl>] [--limit N] [--redact]")
+        println_out("  dive_agent export --step N [--copy]   (print/copy one timeline step)")
+        println_out("  dive_agent replay <exported.md|exported.json> [--trace <trace.jsonl>] [--limit N] [--redact]")
         println_out("  dive_agent version")
         return 0
     }
@@ -998,6 +1277,12 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Cloc
         }
         println_out(read_recent_trace(cfg.trace_path, lim))
         return 0
+    }
+    if cmd == "export" {
+        return cmd_export(cfg, args.view_of())
+    }
+    if cmd == "replay" {
+        return cmd_replay(cfg, args.view_of())
     }
     if cmd == "run" {
         let idx: u64 = 1

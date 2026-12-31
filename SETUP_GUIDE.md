@@ -104,6 +104,19 @@ rollover. Type `session` in the repl to inspect keeper state, or run
 `dive_agent warm-bench` for the 11-turn recall/latency acceptance.
 `DIVE_PROVIDER_BIN` overrides the CLI binary path if needed.
 
+Timeline export turns the run log (`~/.cache/blood-qasida-dive/trace.jsonl`,
+override with `DIVE_TRACE_PATH`) into a shareable record:
+`dive_agent export --md --out run-timeline.md` or `--json`, optionally
+`--limit N` for the last N steps. `dive_agent export --step 3 --copy`
+puts one step on the clipboard (xclip/xsel/wl-copy; the copy text is
+printed either way). `dive_agent replay run-timeline.md` re-reads an
+exported file and compares it against the run log step-for-step.
+Exports are faithful by default, so treat them as private; add
+`--redact` before sharing to run summaries through the Qasida
+redaction gate (emails/tokens/OTPs out), and pass the same
+`--limit`/`--redact` flags to `replay` when comparing a redacted or
+limited export.
+
 Bind `dive-hotkey --voice` to `Alt+Shift+Space` in Xfce Keyboard settings
 for global voice steering (`Alt+Space` = toggle notch). If doctor says no
 recorder: `sudo apt install -y pipewire-bin pulseaudio-utils alsa-utils`,

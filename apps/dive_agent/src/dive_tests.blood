@@ -360,3 +360,46 @@ test "compact fallback keeps early fact and recent lines (slice 4)" {
     assert !sum.contains("reply:c;")
     assert compact_local(ctx, 120).len() <= 120
 }
+
+test "timeline export replays step-for-step in md and json (slice 5)" {
+    // Trace JSONL as append_trace writes it, incl. an escaped quote,
+    // a unicode summary, a failed step, and one malformed line.
+    let raw = "{\"ts_ms\":1000,\"rev\":1,\"stage\":\"local-exec\",\"summary\":\"opened ~/Downloads\",\"qasida_us\":40,\"tool_us\":900,\"model_us\":0,\"ok\":true}\n{\"ts_ms\":2000,\"rev\":2,\"stage\":\"planner-exec\",\"summary\":\"said \\\"hi — done\\\"\",\"qasida_us\":50,\"tool_us\":800,\"model_us\":7000,\"ok\":true}\nnot json at all\n{\"ts_ms\":3000,\"rev\":3,\"stage\":\"consent-block\",\"summary\":\"high risk\",\"qasida_us\":60,\"tool_us\":0,\"model_us\":0,\"ok\":false}\n"
+    let tl = parse_timeline(raw, 0)
+    assert tl.steps.len() == 3
+    assert tl.skipped == 1
+    assert tl.steps[0].step == 1 && tl.steps[0].stage == "local-exec"
+    assert tl.steps[1].summary == "said \"hi — done\""
+    assert !tl.steps[2].ok
+
+    // Both exports re-read to the identical steps, in order.
+    let from_json = parse_replay(export_timeline_json(tl, "trace.jsonl", false))
+    assert timeline_first_divergence(from_json, tl) == 0
+    let from_md = parse_replay(export_timeline_md(tl, "trace.jsonl", false))
+    assert timeline_first_divergence(from_md, tl) == 0
+
+    // Tampering with one summary is caught at that step.
+    let tampered = parse_replay(export_timeline_json(tl, "trace.jsonl", false).replace("opened ~/Downloads", "opened ~/Elsewhere"))
+    assert timeline_first_divergence(tampered, tl) == 1
+
+    // Copy text is one line and names the step.
+    let copy2 = timeline_step_copy(tl.steps[1])
+    assert copy2.starts_with("step 2 [planner-exec] ok=true")
+    assert !copy2.contains("\n")
+
+    // Limit keeps the last steps, renumbered from 1.
+    let tail = parse_timeline(raw, 2)
+    assert tail.steps.len() == 2
+    assert tail.steps[0].step == 1 && tail.steps[0].stage == "planner-exec"
+    assert tail.steps[1].step == 2 && tail.steps[1].stage == "consent-block"
+
+    // Markdown is human-readable; JSON declares its format/count.
+    let md = export_timeline_md(tl, "trace.jsonl", false)
+    assert md.contains("### Step 1 — local-exec (ok)")
+    assert md.contains("### Step 3 — consent-block (failed)")
+    assert md.contains("Copy step 2:")
+    let js = export_timeline_json(tl, "trace.jsonl", true)
+    assert js.contains("\"format\": \"blood-qasida-dive/timeline\"")
+    assert js.contains("\"step_count\": 3")
+    assert js.contains("\"redacted\": true")
+}

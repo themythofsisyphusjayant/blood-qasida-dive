@@ -347,4 +347,104 @@ echo "$WARM_OUT" | grep -q "within_20pct_plus_slack=true"
 echo "$WARM_OUT" | grep -q "resumes=10"
 echo "warm sessions + pre-compaction recall: OK"
 
+echo "=== 17. timeline export + copy step + replay (parity slice 5) ==="
+# Isolated run log: three real runs (local, planner, consent-blocked)
+# write the trace that export/replay then round-trip step-for-step.
+EDIR="$TMPDIR/export"; mkdir -p "$EDIR"
+export DIVE_TRACE_PATH="$EDIR/trace.jsonl"
+"$DIVE" run "open downloads" >/dev/null
+"$DIVE" run "open youtube and play lo-fi" >/dev/null
+"$DIVE" run --live "close window" >/dev/null || true
+[ "$(wc -l < "$DIVE_TRACE_PATH")" -ge 3 ]
+
+EXPORT_JSON_OUT="$("$DIVE" export --json --out "$EDIR/run.json")"
+echo "$EXPORT_JSON_OUT"
+echo "$EXPORT_JSON_OUT" | grep -q "EXPORT_OK format=json"
+echo "$EXPORT_JSON_OUT" | grep -q "redacted=false"
+python3 - "$EDIR/run.json" "$DIVE_TRACE_PATH" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+trace = [json.loads(l) for l in open(sys.argv[2]) if l.strip()]
+assert doc["format"] == "blood-qasida-dive/timeline", doc
+assert doc["step_count"] == len(trace) == len(doc["steps"]), doc
+for i, (step, ev) in enumerate(zip(doc["steps"], trace), 1):
+    assert step["step"] == i
+    assert step["stage"] == ev["stage"], (step, ev)
+    assert step["summary"] == ev["summary"], (step, ev)
+    assert step["ok"] == ev["ok"], (step, ev)
+    assert step["copy"].startswith(f"step {i} ["), step
+print(f"export json matches trace step-for-step: {len(trace)} steps")
+PY
+
+EXPORT_MD_OUT="$("$DIVE" export --md --out "$EDIR/run.md")"
+echo "$EXPORT_MD_OUT"
+echo "$EXPORT_MD_OUT" | grep -q "EXPORT_OK format=md"
+grep -q "### Step 1" "$EDIR/run.md"
+grep -q "Copy step 1:" "$EDIR/run.md"
+grep -q "## Replay data" "$EDIR/run.md"
+# Stdout export (no --out) renders the same timeline.
+"$DIVE" export --md | grep -q "run timeline"
+
+# Acceptance: both exported files replay the run step-for-step.
+REPLAY_JSON_OUT="$("$DIVE" replay "$EDIR/run.json")"
+echo "$REPLAY_JSON_OUT"
+echo "$REPLAY_JSON_OUT" | grep -q "REPLAY step=1"
+echo "$REPLAY_JSON_OUT" | grep -q "REPLAY_OK"
+echo "$REPLAY_JSON_OUT" | grep -q "matched_trace=true"
+REPLAY_MD_OUT="$("$DIVE" replay "$EDIR/run.md")"
+echo "$REPLAY_MD_OUT" | grep -q "matched_trace=true"
+# Tampered export must not replay clean.
+python3 - "$EDIR/run.json" "$EDIR/tampered.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1]))
+doc["steps"][0]["summary"] = "tampered summary"
+with open(sys.argv[2], "w") as f:
+    f.write('{\n  "steps": [\n')
+    for i, s in enumerate(doc["steps"]):
+        f.write("    " + json.dumps(s) + ("," if i + 1 < len(doc["steps"]) else "") + "\n")
+    f.write("  ]\n}\n")
+PY
+TAMPER_OUT="$("$DIVE" replay "$EDIR/tampered.json" || true)"
+echo "$TAMPER_OUT"
+echo "$TAMPER_OUT" | grep -q "REPLAY_MISMATCH step=1"
+
+# Copy a step: stub xclip captures stdin, proving the clipboard path
+# headless; plain --step prints the same one-line copy text.
+mkdir -p "$EDIR/bin"
+printf '#!/bin/sh\ncat > "%s/clipboard.txt"\n' "$EDIR" > "$EDIR/bin/xclip"
+chmod +x "$EDIR/bin/xclip"
+STEP_OUT="$("$DIVE" export --step 2)"
+echo "$STEP_OUT"
+echo "$STEP_OUT" | grep -q "^step 2 \["
+COPY_OUT="$(PATH="$EDIR/bin:$PATH" "$DIVE" export --step 2 --copy)"
+echo "$COPY_OUT"
+echo "$COPY_OUT" | grep -q "COPIED step=2 via=xclip"
+grep -q "^step 2 \[" "$EDIR/clipboard.txt"
+STEP_OOR_OUT="$("$DIVE" export --step 999 || true)"
+echo "$STEP_OOR_OUT"
+echo "$STEP_OOR_OUT" | grep -q "step_out_of_range"
+
+# Redacted export for sharing: secret + email never leave the machine.
+printf '%s\n' '{"ts_ms":1,"rev":1,"stage":"planner-reply","summary":"login password=hunter2 user@example.com","qasida_us":1,"tool_us":0,"model_us":1,"ok":true}' > "$EDIR/secret.jsonl"
+"$DIVE" export --json --redact --trace "$EDIR/secret.jsonl" --out "$EDIR/secret-redacted.json" | grep -q "redacted=true"
+if grep -q "hunter2\|user@example.com" "$EDIR/secret-redacted.json"; then
+    echo "FAIL: redacted export leaked a secret"; exit 1
+fi
+grep -q "password=\[redacted\]" "$EDIR/secret-redacted.json"
+grep -q "\[email\]" "$EDIR/secret-redacted.json"
+"$DIVE" replay "$EDIR/secret-redacted.json" --trace "$EDIR/secret.jsonl" --redact | grep -q "matched_trace=true"
+
+# Qasida gate: system path, unbounded limit, wrong extension denied.
+EXPORT_DENY_OUT="$("$DIVE" export --json --out /etc/run.json || true)"
+echo "$EXPORT_DENY_OUT"
+echo "$EXPORT_DENY_OUT" | grep -q "EXPORT_DENIED gate=export_path"
+EXPORT_LIMIT_OUT="$("$DIVE" export --md --limit 999999 || true)"
+echo "$EXPORT_LIMIT_OUT"
+echo "$EXPORT_LIMIT_OUT" | grep -q "EXPORT_DENIED gate=export_limit"
+EXPORT_EXT_OUT="$("$DIVE" export --json --out "$EDIR/run.md" || true)"
+echo "$EXPORT_EXT_OUT"
+echo "$EXPORT_EXT_OUT" | grep -q "extension_mismatch"
+unset DIVE_TRACE_PATH
+echo "timeline export + copy step + replay: OK"
+
 echo "=== ALL HYBRID CHECKS PASSED ==="
