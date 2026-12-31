@@ -14,6 +14,15 @@ if ! command -v "$UI_BIN" >/dev/null 2>&1; then
     fi
 fi
 
+if [ "${1:-}" = "--voice" ]; then
+    # Alt+Shift+Space: toggle voice in running notch, else run headless.
+    if pgrep -x dive_ui >/dev/null 2>&1; then
+        pkill -USR2 -x dive_ui
+        exit 0
+    fi
+    exec dive-voice --stream --live
+fi
+
 if pgrep -x dive_ui >/dev/null 2>&1; then
     pkill -USR1 -x dive_ui
     exit 0

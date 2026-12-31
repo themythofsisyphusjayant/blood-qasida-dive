@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-0.9.0}"
+VERSION="${1:-0.9.1}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
 PKG_NAME="blood-qasida-dive_${VERSION}_amd64"
@@ -22,6 +22,7 @@ if [ -x "$ROOT/build/dive_a11y" ]; then
     install -m 0755 "$ROOT/build/dive_a11y" "$STAGE/usr/local/bin/dive_a11y"
 fi
 install -m 0755 "$ROOT/packaging/dive-hotkey.sh" "$STAGE/usr/local/bin/dive-hotkey"
+install -m 0755 "$ROOT/scripts/voice_stream.sh" "$STAGE/usr/local/bin/dive-voice"
 install -m 0644 "$ROOT/packaging/dive-notch.desktop" "$STAGE/usr/share/applications/blood-qasida-dive-notch.desktop"
 install -m 0755 "$ROOT/scripts/voice_stream.sh" "$STAGE/usr/local/share/blood-qasida-dive/scripts/voice_stream.sh"
 install -m 0644 "$ROOT/README.md" "$ROOT/SETUP_GUIDE.md" "$ROOT/SECURITY_NOTE.md" "$ROOT/LICENSE" "$STAGE/usr/share/doc/blood-qasida-dive/"
@@ -34,7 +35,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Jayant Dubey <https://github.com/themythofsisyphusjayant>
 Depends: libc6, libgtk-3-0, libx11-6, libxext6, libatspi2.0-0, xdotool, xdg-utils, curl
-Recommends: wmctrl, scrot, xfce4-terminal, mousepad, pulseaudio-utils, playerctl
+Recommends: wmctrl, scrot, xfce4-terminal, mousepad, pulseaudio-utils, pipewire-bin, alsa-utils, playerctl, speech-dispatcher
 Description: Voice-steerable Linux X11/Xfce computer-use agent (Blood + Qasida)
  Hybrid native Blood 0.0.28 + Qasida 3.0.1 desktop agent inspired by BUA Dive,
  featuring MIT-SHM 2ms X11 capture, 96x54 Sobel CV change/settle detection,

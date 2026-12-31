@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -61,6 +62,9 @@ typedef struct {
     double spring_t;
     char *agent_bin;
     char *status_text;
+    GPid voice_pid;
+    guint voice_watch_id;
+    gboolean voice_alive;
     GPid repl_pid;
     int repl_in_fd;
     FILE *repl_out_fp;
@@ -686,6 +690,122 @@ static void run_agent_argv(DiveNotchCtx *ctx, char **argv, const char *ok_status
     g_free(err);
 }
 
+
+static void set_expanded(DiveNotchCtx *ctx, gboolean expanded);
+// Real voice: mic -> dive-voice (whisper.cpp) -> steer-exec --stdin.
+// Toggle with mic button, alt+shift+space, or SIGUSR2 (dive-hotkey --voice).
+static void append_output_text(DiveNotchCtx *ctx, const char *text) {
+    if (!ctx || !ctx->output || !text) return;
+    GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(ctx->output));
+    GtkTextIter end;
+    gtk_text_buffer_get_end_iter(buf, &end);
+    gtk_text_buffer_insert(buf, &end, text, -1);
+}
+static gboolean voice_io_watch(GIOChannel *ch, GIOCondition cond, gpointer data) {
+    DiveNotchCtx *ctx = (DiveNotchCtx *)data;
+    gchar *line = NULL; gsize len = 0;
+    GIOStatus st = g_io_channel_read_line(ch, &line, &len, NULL, NULL);
+    if (st == G_IO_STATUS_NORMAL && line) {
+        append_output_text(ctx, line);
+        if (strstr(line, "heard:") == line)
+            set_state_text(ctx, STATE_LISTENING, "listening", line + 7);
+        g_free(line);
+        return TRUE;
+    }
+    if (cond & (G_IO_HUP | G_IO_ERR)) return FALSE;
+    return TRUE;
+}
+static void voice_child_watch(GPid pid, gint status, gpointer data) {
+    DiveNotchCtx *ctx = (DiveNotchCtx *)data;
+    if (!ctx) return;
+    ctx->voice_alive = FALSE;
+    ctx->voice_pid = 0;
+    if (ctx->mic_btn) gtk_button_set_label(GTK_BUTTON(ctx->mic_btn), "🎙 mic");
+    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+        set_state_text(ctx, STATE_ERROR, "voice not ready",
+                       "run once: dive-voice --setup");
+        append_output_text(ctx, "\nvoice exited — run: dive-voice --setup && dive-voice --doctor\n");
+    } else if (ctx->state == STATE_LISTENING) {
+        set_state_text(ctx, STATE_READY, "ready", "voice off.");
+    }
+    g_spawn_close_pid(pid);
+}
+static void stop_voice(DiveNotchCtx *ctx) {
+    if (!ctx || !ctx->voice_alive || ctx->voice_pid <= 0) return;
+    kill(ctx->voice_pid, SIGTERM);
+}
+static char *find_voice_bin(DiveNotchCtx *ctx) {
+    const char *env = getenv("DIVE_VOICE_BIN");
+    if (env && access(env, X_OK) == 0) return strdup(env);
+    if (ctx && ctx->agent_bin) {
+        char *dir = g_path_get_dirname(ctx->agent_bin);
+        char *cand = g_build_filename(dir, "dive-voice", NULL);
+        g_free(dir);
+        if (access(cand, X_OK) == 0) return cand;
+        g_free(cand);
+        char *dir2 = g_path_get_dirname(ctx->agent_bin);
+        char *repo = g_build_filename(dir2, "..", "scripts", "voice_stream.sh", NULL);
+        g_free(dir2);
+        if (access(repo, X_OK) == 0) return repo;
+        g_free(repo);
+    }
+    if (access("/usr/local/bin/dive-voice", X_OK) == 0)
+        return strdup("/usr/local/bin/dive-voice");
+    return g_find_program_in_path("dive-voice");
+}
+static void toggle_voice(DiveNotchCtx *ctx) {
+    if (!ctx) return;
+    if (ctx->voice_alive) { stop_voice(ctx); return; }
+    char *voice_bin = find_voice_bin(ctx);
+    if (!voice_bin) {
+        set_state_text(ctx, STATE_ERROR, "voice not ready",
+                       "dive-voice missing — reinstall .deb");
+        return;
+    }
+    if (!ctx->expanded) set_expanded(ctx, TRUE);
+    gboolean yes = ctx->yes_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->yes_chk));
+    gboolean verify = ctx->verify_chk && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ctx->verify_chk));
+    char *argv[8]; int i = 0;
+    argv[i++] = voice_bin;
+    argv[i++] = "--stream";
+    argv[i++] = "--live";
+    if (yes) argv[i++] = "--yes";
+    if (verify) argv[i++] = "--verify";
+    argv[i] = NULL;
+    gchar **envp = g_get_environ();
+    if (ctx->agent_bin) envp = g_environ_setenv(envp, "DIVE_BIN", ctx->agent_bin, TRUE);
+    gint out_fd = -1, err_fd = -1; GError *err = NULL;
+    gboolean ok = g_spawn_async_with_pipes(NULL, argv, envp,
+        G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD,
+        NULL, NULL, &ctx->voice_pid, NULL, &out_fd, &err_fd, &err);
+    g_strfreev(envp);
+    if (!ok) {
+        set_state_text(ctx, STATE_ERROR, "voice failed",
+                       err ? err->message : "could not start dive-voice");
+        if (err) g_error_free(err);
+        g_free(voice_bin);
+        return;
+    }
+    ctx->voice_alive = TRUE;
+    if (ctx->mic_btn) gtk_button_set_label(GTK_BUTTON(ctx->mic_btn), "■ stop");
+    set_state_text(ctx, STATE_LISTENING, "listening",
+                   "listening — speak a command. esc stops.");
+    set_output_text(ctx, "voice on (whisper local) — say: open terminal / snap left / stop\n");
+    GIOChannel *ch = g_io_channel_unix_new(out_fd);
+    g_io_channel_set_flags(ch, G_IO_FLAG_NONBLOCK, NULL);
+    ctx->voice_watch_id = g_io_add_watch(ch, G_IO_IN | G_IO_HUP | G_IO_ERR,
+                                         voice_io_watch, ctx);
+    g_io_channel_unref(ch);
+    if (err_fd >= 0) {
+        GIOChannel *ech = g_io_channel_unix_new(err_fd);
+        g_io_channel_set_flags(ech, G_IO_FLAG_NONBLOCK, NULL);
+        g_io_add_watch(ech, G_IO_IN | G_IO_HUP | G_IO_ERR, voice_io_watch, ctx);
+        g_io_channel_unref(ech);
+    }
+    g_child_watch_add(ctx->voice_pid, voice_child_watch, ctx);
+    g_free(voice_bin);
+}
+
 // Spring expand/collapse: ease-out-back width with a small overshoot,
 // ~280ms. Reduced motion (env or GTK setting) makes it instant.
 static gboolean spring_tick(gpointer data) {
@@ -794,6 +914,7 @@ static void on_quick_cmd(GtkWidget *w, gpointer data) {
     DiveNotchCtx *ctx = g_ctx;
     const char *subcmd = (const char *)data;
     if (!ctx || !subcmd) return;
+    if (strcmp(subcmd, "steer") == 0) { toggle_voice(ctx); return; }
     const char *status = "ready";
     const char *cap = "done.";
     if (strcmp(subcmd, "stop") == 0) { status = "stopped"; cap = "stopped. agenda cleared."; }
@@ -862,6 +983,11 @@ static gboolean on_key_press(GtkWidget *w, GdkEventKey *ev, gpointer data) {
     if (!ev || !ctx) return FALSE;
     gboolean alt = (ev->state & GDK_MOD1_MASK) != 0;
     gboolean ctrl = (ev->state & GDK_CONTROL_MASK) != 0;
+    gboolean shift = (ev->state & GDK_SHIFT_MASK) != 0;
+    if (alt && shift && (ev->keyval == GDK_KEY_space || ev->keyval == GDK_KEY_KP_Space)) {
+        toggle_voice(ctx);
+        return TRUE;
+    }
     if (alt && (ev->keyval == GDK_KEY_space || ev->keyval == GDK_KEY_KP_Space)) {
         toggle_notch(ctx);
         return TRUE;
@@ -871,7 +997,9 @@ static gboolean on_key_press(GtkWidget *w, GdkEventKey *ev, gpointer data) {
         return TRUE;
     }
     if (ev->keyval == GDK_KEY_Escape) {
-        if (ctx->state == STATE_ACTING || ctx->state == STATE_THINKING ||
+        if (ctx->voice_alive) {
+            stop_voice(ctx);
+        } else if (ctx->state == STATE_ACTING || ctx->state == STATE_THINKING ||
             ctx->state == STATE_LISTENING) {
             on_quick_cmd(NULL, (gpointer)"stop");
         } else if (ctx->tools_open) {
@@ -902,8 +1030,7 @@ static void on_more_clicked(GtkWidget *w, gpointer data) {
 
 static void on_mic_clicked(GtkWidget *w, gpointer data) {
     (void)w;
-    (void)data;
-    on_quick_cmd(NULL, (gpointer)"steer");
+    toggle_voice((DiveNotchCtx *)data);
 }
 
 static void on_onboard_offline(GtkWidget *w, gpointer data) {
@@ -933,6 +1060,14 @@ static gboolean sigusr1_idle(gpointer data) {
 static void handle_sigusr1(int sig) {
     (void)sig;
     if (g_ctx) g_idle_add(sigusr1_idle, g_ctx);
+}
+static gboolean sigusr2_idle(gpointer data) {
+    toggle_voice((DiveNotchCtx *)data);
+    return FALSE;
+}
+static void handle_sigusr2(int sig) {
+    (void)sig;
+    if (g_ctx) g_idle_add(sigusr2_idle, g_ctx);
 }
 
 int32_t dgtk_init(void) {
@@ -1149,6 +1284,7 @@ void dgtk_launch_notch(
     gtk_box_pack_start(GTK_BOX(ctrl), prov_combo, FALSE, FALSE, 0);
 
     GtkWidget *live_chk = gtk_check_button_new_with_label("live");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(live_chk), TRUE); // live by default; consent gate still guards high-risk actions
     gtk_style_context_add_class(gtk_widget_get_style_context(live_chk), "dive-chk");
     gtk_box_pack_start(GTK_BOX(ctrl), live_chk, FALSE, FALSE, 0);
 
@@ -1295,8 +1431,10 @@ void dgtk_launch_notch(
 
     ctx->anim_id = g_timeout_add(50, on_anim_tick, ctx);
     signal(SIGUSR1, handle_sigusr1);
+    signal(SIGUSR2, handle_sigusr2);
     gtk_main();
 
+    stop_voice(ctx);
     stop_repl_worker(ctx);
     if (ctx->anim_id) g_source_remove(ctx->anim_id);
     if (ctx->spring_id) g_source_remove(ctx->spring_id);

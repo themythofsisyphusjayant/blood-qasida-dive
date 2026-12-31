@@ -2,18 +2,18 @@
 
 ## Option 1 — Install Prebuilt `.deb` (Recommended)
 
-Download `blood-qasida-dive_0.9.0_amd64.deb` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest), then:
+Download `blood-qasida-dive_0.9.1_amd64.deb` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest), then:
 
 ```bash
 sha256sum -c --ignore-missing SHA256SUMS.txt
-sudo apt install ./blood-qasida-dive_0.9.0_amd64.deb
+sudo apt install ./blood-qasida-dive_0.9.1_amd64.deb
 sudo apt install -y wmctrl scrot xfce4-terminal mousepad pulseaudio-utils playerctl
 dive_agent doctor
 dive_agent providers
 dive-hotkey &
 ```
 
-As of **v0.9.0**, `dive_agent` automatically resolves `qasida_core`, `dive_grab`, and `dive_a11y` from `$DIVE_QASIDA_BIN`, `./build/`, `/usr/local/bin/`, or `$PATH` — zero environment variables required after `.deb` installation.
+As of **v0.9.1**, `dive_agent` automatically resolves `qasida_core`, `dive_grab`, and `dive_a11y` from `$DIVE_QASIDA_BIN`, `./build/`, `/usr/local/bin/`, or `$PATH` — zero environment variables required after `.deb` installation.
 
 ## Option 2 — Build From Source
 
@@ -39,7 +39,7 @@ cd blood-qasida-dive
 make all
 make verify
 make deb
-sudo apt install ./dist/blood-qasida-dive_0.9.0_amd64.deb
+sudo apt install ./dist/blood-qasida-dive_0.9.1_amd64.deb
 ```
 
 ## Running the Native Dynamic Notch HUD (`dive_ui`)
@@ -79,17 +79,18 @@ export DIVE_PROVIDER=opencode   # or: claude | codex
 
 Run `dive_agent providers` to view all 20 endpoints, default models, timeout guards, and key detection status.
 
-## Optional Offline Voice Streaming & Local TTS
-
-Install `whisper.cpp` (`whisper-cli`) with a GGML model at `~/.local/share/whisper/ggml-base.en.bin` (and optionally `speech-dispatcher` / `espeak-ng` for spoken feedback):
+## Voice (mic → whisper.cpp, local)
 
 ```bash
-# Single-shot 4s capture
-/usr/local/share/blood-qasida-dive/scripts/voice_stream.sh --live
-
-# Continuous streaming pipe with TTS "quiet"/"shush" interrupt
-/usr/local/share/blood-qasida-dive/scripts/voice_stream.sh --stream --live --tts
+dive-voice --setup           # one-time: build whisper.cpp + tiny.en model
+dive-voice --doctor          # verify mic recorder + whisper + model
+dive-voice --stream --live   # or tap mic in the notch / alt+shift+space
 ```
+
+Bind `dive-hotkey --voice` to `Alt+Shift+Space` in Xfce Keyboard settings
+for global voice steering (`Alt+Space` = toggle notch). If doctor says no
+recorder: `sudo apt install -y pipewire-bin pulseaudio-utils alsa-utils`,
+and check the default mic in Sound settings / `pactl get-default-source`.
 
 ## Troubleshooting
 
