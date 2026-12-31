@@ -854,10 +854,11 @@ void dgtk_launch_notch(
     gtk_widget_set_name(prov_combo, "dive-prov");
     const char *provs[] = {
         "mock", "ollama", "lmstudio", "gemini", "openrouter", "nvidia",
-        "groq", "cerebras", "sambanova", "deepseek", "together",
-        "mistral", "xai", "openai", "custom", "opencode", "claude", "codex"
+        "groq", "cerebras", "sambanova", "fireworks", "perplexity",
+        "deepseek", "together", "mistral", "xai", "openai", "custom",
+        "opencode", "claude", "codex"
     };
-    for (int i = 0; i < 18; i++) {
+    for (int i = 0; i < 20; i++) {
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(prov_combo), provs[i]);
     }
     gtk_combo_box_set_active(GTK_COMBO_BOX(prov_combo), 0);
@@ -935,7 +936,7 @@ void dgtk_launch_notch(
     gtk_text_view_set_bottom_margin(GTK_TEXT_VIEW(tv), 8);
     gtk_container_add(GTK_CONTAINER(scroll), tv);
 
-    GtkWidget *meta = gtk_label_new("session=starting  ·  18 providers  ·  warm MIT-SHM --serve  ·  Untrusted<T>  ·  v0.7.0");
+    GtkWidget *meta = gtk_label_new("session=starting  ·  20 providers  ·  warm MIT-SHM --serve  ·  Untrusted<T>  ·  v0.8.0");
     gtk_style_context_add_class(gtk_widget_get_style_context(meta), "dive-meta");
     gtk_label_set_xalign(GTK_LABEL(meta), 0.0f);
     gtk_box_pack_start(GTK_BOX(body), meta, FALSE, FALSE, 0);
@@ -964,9 +965,9 @@ void dgtk_launch_notch(
     ctx->mode = mode;
 
     if (mode != 3 && start_repl_worker(ctx)) {
-        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=warm  ·  18 providers  ·  warm MIT-SHM --serve  ·  Untrusted<T>  ·  v0.7.0");
+        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=warm  ·  20 providers  ·  warm MIT-SHM --serve  ·  Untrusted<T>  ·  v0.8.0");
     } else if (mode != 3) {
-        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=spawn-fallback  ·  18 providers  ·  Untrusted<T> enforced  ·  v0.7.0");
+        gtk_label_set_text(GTK_LABEL(ctx->meta_lbl), "session=spawn-fallback  ·  20 providers  ·  Untrusted<T> enforced  ·  v0.8.0");
     }
 
     if (init_out && init_out[0]) set_output_text(ctx, init_out);

@@ -14,9 +14,31 @@ pub struct DiveConfig {
     pub trace_path: str
 }
 
-pub fn default_config() -> DiveConfig needs { std.sys.Env } {
+priv fn resolve_qasida_bin() -> str needs { std.sys.Env, std.sys.Fs } {
+    let from_env = std.sys.Env.var("DIVE_QASIDA_BIN") ?? ""
+    if !from_env.is_empty() {
+        return from_env
+    }
+    let local = "build/qasida_core"
+    let has_local = std.sys.Fs.exists(local) catch {
+        std.sys.IoError { .. } => false
+    }
+    if has_local {
+        return local
+    }
+    let sys_bin = "/usr/local/bin/qasida_core"
+    let has_sys = std.sys.Fs.exists(sys_bin) catch {
+        std.sys.IoError { .. } => false
+    }
+    if has_sys {
+        return sys_bin
+    }
+    "qasida_core"
+}
+
+pub fn default_config() -> DiveConfig needs { std.sys.Env, std.sys.Fs } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
-    let qbin = std.sys.Env.var("DIVE_QASIDA_BIN") ?? "build/qasida_core"
+    let qbin = resolve_qasida_bin()
     let prov = std.sys.Env.var("DIVE_PROVIDER") ?? "mock"
     let model = std.sys.Env.var("DIVE_MODEL") ?? "gemini-helium-low"
     let base = std.sys.Env.var("DIVE_API_BASE") ?? "https://api.openai.com/v1"

@@ -1,40 +1,129 @@
 # blood-qasida-dive
 
 [![CI](https://github.com/themythofsisyphusjayant/blood-qasida-dive/actions/workflows/ci.yml/badge.svg)](https://github.com/themythofsisyphusjayant/blood-qasida-dive/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/themythofsisyphusjayant/blood-qasida-dive)](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A voice-steerable **Linux X11/Xfce computer-use agent** inspired by [BUA Dive](https://github.com/AliSharjeell/BUADive) and OpenAI Skydive / Muse, rebuilt natively in **[Blood 0.0.28](https://github.com/anomalyco/blood) + [Qasida 3.0.1](https://github.com/themythofsisyphusjayant/RED-MOON-)**.
 
-- **Total 5-binary native footprint:** **1.6 MB** (`dive_agent` + `dive_ui` Cairo/GTK3 Notch HUD + `qasida_core` + `dive_grab` warm MIT-SHM `--serve` daemon + `dive_a11y` AT-SPI2 bridge)
-- **Warm MIT-SHM frame capture (`GrabWorker`):** **`2.2 ms/frame`** (`3.8×` faster than spawn-per-frame `8.5 ms`; live `watch` **`2.06 ms`** grab + **`368–395 µs`** Sobel CV diff = **`~2.4 ms` total!**)
-- **18 Built-in API & Local Providers:** `mock`, `ollama`, `lmstudio`, **`gemini`**, **`openrouter`**, **`nvidia`**, `groq`, `cerebras`, `sambanova`, `deepseek`, `together`, `mistral`, `xai`, `openai`, `custom`, plus local CLIs (`opencode`, `claude`, `codex`) — with automatic provider-specific env-key lookup and thinking-stall guards!
-- **Streaming voice stdin + TTS `"quiet"`/`"shush"` barge-in:** `dive_agent steer-exec --stdin --tts` (`scripts/voice_stream.sh --stream`) handles `prepare`, 2-word fast emit, `quiet`/`shush` TTS silence, and instant `stop`/`hold` abort at **`176 µs`** Qasida latency!
-- **Static discipline:** zero external Blood dependencies, **`0 lint findings`** on `blood lint`, **`14/14`** Blood tests, **`22/22`** Qasida selftest checks.
+- **Total 5-binary native footprint:** **~1.6 MB** (`dive_agent`, `dive_ui` Cairo/GTK3 Notch HUD, `qasida_core`, `dive_grab` warm MIT-SHM daemon, `dive_a11y` AT-SPI2 bridge)
+- **Zero-config `.deb` install:** auto-discovers `qasida_core`, `dive_grab`, and `dive_a11y` from `$PATH` or `/usr/local/bin` from **any** directory
+- **Warm MIT-SHM frame capture (`GrabWorker`):** **`2.2 ms/frame`** (`3.8×` faster than spawn-per-frame) + **`368–395 µs`** Qasida Sobel CV diff (**`~2.4 ms` total**)
+- **20 Built-in API & Local Providers:** `mock`, `ollama`, `lmstudio`, **`gemini`**, **`openrouter`**, **`nvidia`**, **`fireworks`**, **`perplexity`**, `groq`, `cerebras`, `sambanova`, `deepseek`, `together`, `mistral`, `xai`, `openai`, `custom`, plus local CLIs (`opencode`, `claude`, `codex`)
+- **Bounded multi-turn loop & streaming voice:** `dive_agent loop` + `dive_agent steer-exec --stdin --tts` with instant `quiet`/`shush` TTS silence and `stop`/`hold` barge-in
+- **Static discipline:** zero external Blood dependencies, **`0 lint findings`** on `blood lint`, **`14/14`** Blood tests, **`22/22`** Qasida selftest checks
 
-> **Docs:** [SETUP_GUIDE.md](SETUP_GUIDE.md) · [SECURITY_NOTE.md](SECURITY_NOTE.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
+> **Docs:** [SETUP_GUIDE.md](SETUP_GUIDE.md) · [SECURITY_NOTE.md](SECURITY_NOTE.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [Latest Release](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest)
 
 ---
 
-## Live Dynamic Notch, Mascot Avatar & 18-Provider Selector (`dive_ui` v0.7.0)
+## Live Dynamic Notch, Mascot Avatar & 20-Provider Selector (`dive_ui` v0.8.0)
 
-Rendered purely in **native Blood `0.0.28` + Cairo/GTK3 FFI** with a **`cairo_region_t` rounded X11 shape mask** (crisp symmetric 840px floating corners even on non-composited Openbox/Xfce!) — featuring the animated **blue cursor mascot avatar** (breathing float & blinking pill eyes), **13-bar live activity waveform**, **high-contrast white status pill**, **circular coral-red Stop button**, **OpenAI Skydive / Muse aurora ribbon**, **OLED dark-themed 18-provider dropdown**, **persistent warm `dive_agent repl --framed` pipe**, **`Verify` closed-loop auto-settle toggle**, **8 quick chips**, and **live step timeline badges (`ROUTE › ENDORSE › EXEC › WATCH`)**:
+Rendered purely in **native Blood `0.0.28` + Cairo/GTK3 FFI** with a **`cairo_region_t` rounded X11 shape mask** (crisp symmetric 840px floating corners even on non-composited Openbox/Xfce!) — featuring the animated **blue cursor mascot avatar** (breathing float & blinking pill eyes), **13-bar live activity waveform**, **high-contrast white status pill**, **circular coral-red Stop button**, **OpenAI Skydive / Muse aurora ribbon**, **OLED dark-themed 20-provider dropdown**, **persistent warm `dive_agent repl --framed` pipe**, **`Verify` closed-loop auto-settle toggle**, **8 quick chips (`Watch`, `Steer`, `A11y`, `Windows`, `Pointer`, `Doctor`, `Bench`, `Trace`)**, and **live step timeline badges (`ROUTE › ENDORSE › EXEC › WATCH`)**:
 
 <p align="center">
   <img src="docs/screenshots/notch-avatar-demo.gif" alt="Animated Dynamic Notch and blue cursor mascot avatar running live on Linux X11" width="580" />
 </p>
 
-| OLED Dark 18-Provider Dropdown (`v0.7.0`) | Streaming Voice Steerer (`Steer` → `166 µs` Qasida) |
+| OLED Dark Provider Dropdown | Streaming Voice Steerer (`166 µs` Qasida) |
 |---|---|
-| ![v0.7.0 18-Provider Dropdown](docs/screenshots/notch-v07-providers.png) | ![v0.6.0 Streaming Voice Steerer](docs/screenshots/notch-v06-steer.png) |
+| ![Provider Dropdown](docs/screenshots/notch-v07-providers.png) | ![Streaming Voice Steerer](docs/screenshots/notch-v06-steer.png) |
 
-| Warm MIT-SHM Watch (`xshm-warm` → `2.06 ms` grab + `368 µs` CV) | Acting Island (`dive_ui --acting`) |
+| Warm MIT-SHM Watch (`2.06 ms` grab + `368 µs` CV) | Acting Island (`dive_ui --acting`) |
 |---|---|
-| ![v0.6.0 Warm MIT-SHM Watch](docs/screenshots/notch-v06-watch-warm.png) | ![Acting Dynamic Notch](docs/screenshots/notch-acting.png) |
+| ![Warm MIT-SHM Watch](docs/screenshots/notch-v06-watch-warm.png) | ![Acting Dynamic Notch](docs/screenshots/notch-acting.png) |
 
 ---
 
-## 18 Supported API & Local Providers (`dive_agent providers`)
+## Full Setup & Installation (Ubuntu 24.04 / Linux Mint 22 Xfce)
 
-Use universal `DIVE_API_KEY` **or** each provider's native env var (override endpoint/model anytime with `DIVE_API_BASE` / `DIVE_MODEL`):
+### Option A — Install Prebuilt `.deb` (Recommended, 30 Seconds)
+
+Download the latest `.deb` from [GitHub Releases](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest) (verified by `SHA256SUMS.txt`):
+
+```bash
+# 1. Download & verify checksum
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.8.0/blood-qasida-dive_0.8.0_amd64.deb
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.8.0/SHA256SUMS.txt
+sha256sum -c --ignore-missing SHA256SUMS.txt
+
+# 2. Install system-wide (pulls runtime deps automatically)
+sudo apt install ./blood-qasida-dive_0.8.0_amd64.deb
+
+# 3. Optional recommended desktop tools
+sudo apt install -y wmctrl scrot xfce4-terminal mousepad pulseaudio-utils playerctl
+
+# 4. Verify from ANY directory (zero env vars required!)
+dive_agent doctor
+dive_agent providers
+```
+
+Installed files:
+- `/usr/local/bin/dive_agent` — core agent CLI, REPL, loop, voice steerer, and benchmarks
+- `/usr/local/bin/dive_ui` — floating Cairo/GTK3 Dynamic Notch & Avatar HUD
+- `/usr/local/bin/qasida_core` — Qasida `3.0.1` Sobel CV, intent router & `Untrusted<T>` safety gate
+- `/usr/local/bin/dive_grab` — persistent MIT-SHM X11 frame capture daemon (`--serve`)
+- `/usr/local/bin/dive_a11y` — AT-SPI2 semantic accessibility tree & click helper
+- `/usr/local/bin/dive-hotkey` — `SIGUSR1` toggle launcher for global shortcuts
+- `/usr/share/applications/blood-qasida-dive-notch.desktop` — application menu launcher
+- `/usr/local/share/blood-qasida-dive/scripts/voice_stream.sh` — PipeWire/ALSA + Whisper helper
+
+### Option B — Install Portable `.tar.gz` (No `dpkg`)
+
+```bash
+curl -LO https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/download/v0.8.0/blood-qasida-dive-v0.8.0-linux-x86_64.tar.gz
+tar -xzf blood-qasida-dive-v0.8.0-linux-x86_64.tar.gz
+sudo install -m 0755 build/dive_agent build/dive_ui build/qasida_core build/dive_grab build/dive_a11y /usr/local/bin/
+sudo install -m 0755 packaging/dive-hotkey.sh /usr/local/bin/dive-hotkey
+sudo install -m 0644 packaging/dive-notch.desktop /usr/share/applications/blood-qasida-dive-notch.desktop
+dive_agent doctor
+```
+
+### Option C — Build From Source
+
+```bash
+# 1. System packages & build headers (Ubuntu 24.04 / Linux Mint 22)
+sudo apt update
+sudo apt install -y git clang gcc pkg-config dpkg-dev curl python3 python3-venv \
+  libgtk-3-dev libx11-dev libxext-dev libatspi2.0-dev \
+  xdotool wmctrl xdg-utils scrot
+
+# 2. Install Blood 0.0.28 toolchain
+curl -fsSL https://blood-lang.org/install.sh | sh
+export PATH="$HOME/.blood/bin:$PATH"
+
+# 3. Install Qasida 3.0.1 toolchain
+python3 -m venv "$HOME/.venv/qasida"
+"$HOME/.venv/qasida/bin/pip" install --upgrade pip qasida==3.0.1
+export PATH="$HOME/.venv/qasida/bin:$PATH"
+
+# 4. Clone, build all 5 native binaries, verify, and package
+git clone https://github.com/themythofsisyphusjayant/blood-qasida-dive.git
+cd blood-qasida-dive
+make all        # builds qasida_core, dive_agent, dive_ui, dive_grab, dive_a11y
+make verify     # runs checks, 14/14 tests, 0-warning lint, E2E suite, IPC & MIT-SHM benches
+make deb        # creates dist/blood-qasida-dive_0.8.0_amd64.deb
+
+# 5. (Optional) Install locally system-wide
+sudo apt install ./dist/blood-qasida-dive_0.8.0_amd64.deb
+```
+
+### Verify Your Installation
+
+```bash
+dive_agent doctor                        # checks Blood, Qasida, helpers, TTS, X11 tools & DISPLAY
+dive_agent providers                     # lists all 20 presets & shows which API keys are set
+dive_agent watch 4 50 2                  # tests live warm MIT-SHM + Sobel CV settle loop
+dive_agent bench 20                      # benchmarks spawn vs persistent QasidaWorker IPC
+dive_agent grab-bench 12                 # benchmarks spawn vs warm dive_grab --serve
+dive-hotkey &                            # launches (or toggles via SIGUSR1) the Dynamic Notch HUD
+```
+
+---
+
+## Configuring AI Providers (20 Built-in Presets)
+
+By default `dive_agent` runs in **offline `mock` mode** (zero keys needed). For live reasoning, export **either** universal `DIVE_API_KEY` **or** the provider's own env var (add to `~/.bashrc` or `~/.profile` to persist). Override any endpoint or model anytime with `DIVE_API_BASE` and `DIVE_MODEL`.
 
 | Provider (`--provider`) | Endpoint Base | Default Model | Env Var (or `DIVE_API_KEY`) | Timeout Guard |
 |---|---|---|---|---|
@@ -47,6 +136,8 @@ Use universal `DIVE_API_KEY` **or** each provider's native env var (override end
 | `groq` | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | `GROQ_API_KEY` | `8s` |
 | `cerebras` | `https://api.cerebras.ai/v1` | `llama3.1-8b` | `CEREBRAS_API_KEY` | `6s` |
 | `sambanova` | `https://api.sambanova.ai/v1` | `Meta-Llama-3.3-70B-Instruct` | `SAMBANOVA_API_KEY` | `8s` |
+| `fireworks` | `https://api.fireworks.ai/inference/v1` | `llama-v3p3-70b-instruct` | `FIREWORKS_API_KEY` | `12s` |
+| `perplexity` *(alias `pplx`)* | `https://api.perplexity.ai` | `sonar` | `PERPLEXITY_API_KEY` / `PPLX_API_KEY` | `12s` |
 | `deepseek` | `https://api.deepseek.com/v1` | `deepseek-chat` | `DEEPSEEK_API_KEY` | `15s` |
 | `together` | `https://api.together.xyz/v1` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` | `TOGETHER_API_KEY` | `12s` |
 | `mistral` | `https://api.mistral.ai/v1` | `mistral-small-latest` | `MISTRAL_API_KEY` | `12s` |
@@ -55,11 +146,108 @@ Use universal `DIVE_API_KEY` **or** each provider's native env var (override end
 | `custom` *(alias `byok`)* | `$DIVE_API_BASE` | `$DIVE_MODEL` | `DIVE_API_KEY` | `15s` |
 | `opencode` / `claude` / `codex` | local CLI adapters | CLI default | CLI login | CLI default |
 
+Quick examples:
+
+```bash
+# Google Gemini
+export GEMINI_API_KEY="your-key"
+dive_agent run --provider gemini "open downloads"
+
+# OpenRouter (access Claude, Gemini, Llama, Qwen, DeepSeek with one key)
+export OPENROUTER_API_KEY="your-key"
+DIVE_MODEL="google/gemini-2.5-flash" dive_agent loop --max 4 --provider openrouter "open youtube"
+
+# NVIDIA NIM
+export NVIDIA_API_KEY="your-key"
+dive_agent run --provider nvidia "open github"
+
+# Local offline Ollama (no API key, 100% private)
+dive_agent repl --live --yes --verify --provider ollama
+```
+
+---
+
+## Usage Cheat Sheet
+
+```bash
+# Safe dry-run vs live execution (--yes required for high-risk actions: type, click, alt+F4)
+dive_agent run "open downloads"
+dive_agent run --live "snap left"
+dive_agent run --live --yes "close window"
+
+# Bounded autonomous multi-turn loop (with optional MIT-SHM --verify settle after each step)
+dive_agent loop --max 4 --provider mock "open youtube"
+dive_agent loop --max 6 --live --yes --verify --provider gemini "find Blood lang on GitHub"
+
+# Persistent warm-worker REPL (42 us/call Qasida IPC + LIFO agenda)
+dive_agent repl --verify
+dive_agent repl --live --yes --verify --provider openrouter
+
+# Streaming voice-to-action + TTS "quiet"/"shush" barge-in
+printf 'open\nsnap left\nquiet\nspeak\nstop\n' | dive_agent steer-exec --stdin --tts
+
+# Live desktop inspection & pointer control
+dive_agent windows                       # X11 window tree (w1, w2, ...)
+dive_agent a11y 25                       # AT-SPI2 semantic UI elements (e1, e2, ...)
+dive_agent pointer                       # cursor (x, y) + active window title
+dive_agent glide 640 512 8               # smooth ease-out cursor motion
+dive_agent watch 6 50 2                  # warm MIT-SHM + Sobel CV settle loop
+dive_agent trace 10                      # recent structured JSONL latency trace
+
+# Floating Dynamic Notch & Avatar HUD modes
+dive_ui --orb                            # tiny floating mini avatar pill
+dive_ui --notch                          # compact top-center pill
+dive_ui --acting --goal "Draw a house" --caption "Drawing roof"
+dive_ui --expanded                       # full 840px drawer (Verify toggle, 8 chips, 20 providers)
+pkill -USR1 -x dive_ui                   # toggle expanded/collapsed
+```
+
+---
+
+## Xfce / `mint-blood-suite` Hotkey & Autostart Setup
+
+1. **Global toggle hotkey (`Super+Space`):**
+   - Open **Settings → Keyboard → Application Shortcuts → Add**
+   - Command: `/usr/local/bin/dive-hotkey`
+   - Shortcut: `Super+Space` (launches `dive_ui` if closed, or toggles via `SIGUSR1` if already running!)
+2. **Optional autostart in mini orb mode:**
+   ```bash
+   mkdir -p ~/.config/autostart
+   cat > ~/.config/autostart/dive-orb.desktop <<'EOF'
+   [Desktop Entry]
+   Type=Application
+   Name=Dive Orb
+   Exec=/usr/local/bin/dive_ui --orb
+   OnlyShowIn=XFCE;
+   StartupNotify=false
+   EOF
+   ```
+
+## Optional Offline Voice Streaming & TTS
+
+```bash
+# Optional local TTS feedback ("quiet" / "shush" silences immediately)
+sudo apt install -y speech-dispatcher espeak-ng
+
+# Install whisper.cpp + model at ~/.local/share/whisper/ggml-base.en.bin, then:
+/usr/local/share/blood-qasida-dive/scripts/voice_stream.sh --stream --live --tts
+```
+
+---
+
+## Uninstall
+
+```bash
+sudo apt remove blood-qasida-dive
+rm -f ~/.config/autostart/dive-orb.desktop
+rm -rf ~/.cache/blood-qasida-dive
+```
+
 ---
 
 ## Why Hybrid Blood + Qasida vs Cloud-Only / Heavy Desktop Agents
 
-| Dimension | `blood-qasida-dive` v0.7.0 (Measured) | Typical Cloud-Only / Heavy Agents |
+| Dimension | `blood-qasida-dive` v0.8.0 (Measured) | Typical Cloud-Only / Heavy Agents |
 |---|---|---|
 | **Local binary footprint** | **~1.6 MB** total (5 native binaries) | Tens of MB (e.g. Rust ~60 MB) or Electron/Python stacks |
 | **Warm MIT-SHM X11 capture (1280×1024 → 96×54)** | **`2.2 ms/frame`** (`dive_grab --serve`, **3.8×** faster than spawn) | 100–300 ms PNG encode/decode loops |
@@ -68,69 +256,9 @@ Use universal `DIVE_API_KEY` **or** each provider's native env var (override end
 | **Streaming voice stdin + TTS silence** | **`steer-exec --stdin --tts`** (`quiet`/`shush` + instant `stop`) | Wait-for-silence cloud transcription round-trips |
 | **Semantic UI grounding** | **`wmctrl` windows + AT-SPI2 `dive_a11y` (`e1..eN`)** | Screenshot-only coordinate guessing on many tools |
 | **Taint / action safety model** | **Qasida `Untrusted<T>` + `endorse(...)`** + Blood **`ConsentPolicy`** (`--yes`) | Typically prompt-only or ad-hoc regex guards |
-| **API & local provider freedom** | **18 presets** (Gemini, OpenRouter, NVIDIA, DeepSeek, Groq, Cerebras, Ollama, LM Studio, CLIs…) | Single vendor lock-in |
+| **API & local provider freedom** | **20 presets** (Gemini, OpenRouter, NVIDIA, Fireworks, Perplexity, DeepSeek, Groq, Cerebras, Ollama…) | Single vendor lock-in |
 
 *Honest note:* For open-ended reasoning over complex unseen UIs, frontier VLMs connected via `--provider` remain essential — `blood-qasida-dive` keeps frame capture, vision-delta polling, streaming barge-in, routing, safety gating, and the Dynamic Notch HUD native and sub-few-millisecond so the LLM only handles what truly needs reasoning.
-
----
-
-## Verified Benchmarks (Ubuntu 24.04 x86_64)
-
-- **Static & test gates:**
-  - Qasida `check --dump-capabilities --dump-effects`: ok · `SELFTEST OK checks=22`
-  - Blood `check`: ok · `test`: **14/14 passed** · `lint`: **`0 lint findings`**
-- **Persistent `QasidaWorker` IPC (`dive_agent bench 20`):**
-  - Spawn-per-call: `1,176 µs/call` (`23,527 µs` total)
-  - Persistent `std.sys.spawn_io` worker (`qasida_core serve`): **`42 µs/call`** (`858 µs` total) — **`28.0×` faster**
-- **Persistent `GrabWorker` MIT-SHM IPC (`dive_agent grab-bench 12` on 1280×1024):**
-  - Spawn-per-frame `dive_grab`: `8,479 µs/frame` (`101,748 µs` total)
-  - **Persistent `dive_grab --serve`:** **`2,203 µs/frame`** (`26,446 µs` total) — **`3.8×` faster**
-- **Live warm watch-and-settle (`mode=xshm-warm`):**
-  - `step=1`: `grab_us=2059`, `qasida_us=395`, `calm=1/2`
-  - `step=2`: `grab_us=2060`, `qasida_us=368`, `calm=2/2` → **`WATCH_SETTLED step=2 calm=2/2`**
-- **Streaming stdin + TTS barge-in (`dive_agent steer-exec --stdin --tts`):**
-  - `open` → `prepare` · `snap left` → **`176 µs` Qasida** · `quiet` → **`TTS_MUTED`** · `speak` → **`TTS_ON`** · `stop` → **`BARGE-IN`**
-
----
-
-## Quickstart
-
-```bash
-# Build all 5 native binaries (qasida_core, dive_agent, dive_ui, dive_grab, dive_a11y)
-make all
-
-# Verify everything (checks, 14/14 tests, 0-warning lint, E2E suite, IPC & warm MIT-SHM bench)
-make verify
-
-# List all 18 provider presets & detected API keys
-./build/dive_agent providers
-
-# Streaming voice-to-action + TTS quiet/shush interrupt
-printf 'open\nsnap left\nquiet\nspeak\nstop\n' | ./build/dive_agent steer-exec --stdin --tts
-./scripts/voice_stream.sh --stream --live --tts   # live PipeWire/ALSA + whisper-cli
-
-# Warm MIT-SHM watch-and-settle, capture benchmark, smooth cursor glide, AT-SPI2 tree
-./build/dive_agent watch 4 50 2
-./build/dive_agent grab-bench 12
-./build/dive_agent glide 640 512 8
-./build/dive_agent a11y 25
-
-# Run with Gemini, OpenRouter, NVIDIA NIM, DeepSeek, or local Ollama
-export GEMINI_API_KEY=...     && ./build/dive_agent run --provider gemini "summarize active window"
-export OPENROUTER_API_KEY=... && ./build/dive_agent run --provider openrouter "open youtube"
-export NVIDIA_API_KEY=...     && ./build/dive_agent run --provider nvidia "open github"
-./build/dive_agent repl --live --yes --verify --provider ollama
-
-# Launch / toggle Dynamic Notch HUD (bind packaging/dive-hotkey.sh to Super+Space in Xfce/mint-blood-suite)
-./packaging/dive-hotkey.sh    # toggles via SIGUSR1 or launches expanded HUD
-./build/dive_ui --orb         # tiny floating mini avatar pill
-./build/dive_ui --acting --goal "Draw a house with a red roof" --caption "Drawing the house"
-
-# Package as Debian .deb (includes all 5 binaries + dive-hotkey + XDG .desktop launcher)
-make deb
-```
-
-See [SETUP_GUIDE.md](SETUP_GUIDE.md) for full Linux Mint Xfce installation, BYOK/CLI provider setup, and troubleshooting.
 
 ## License
 

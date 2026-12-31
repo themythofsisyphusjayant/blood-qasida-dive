@@ -144,6 +144,28 @@ pub fn resolve_provider_preset(cfg: dive_core.DiveConfig) -> ProviderPreset {
             max_time_secs: "8",
         }
     }
+    if p == "fireworks" {
+        return ProviderPreset {
+            name: "fireworks",
+            api_base: "https://api.fireworks.ai/inference/v1",
+            model: pick_model(cfg.model, "accounts/fireworks/models/llama-v3p3-70b-instruct"),
+            key_env: "FIREWORKS_API_KEY",
+            alt_key_env: "DIVE_API_KEY",
+            needs_key: true,
+            max_time_secs: "12",
+        }
+    }
+    if p == "perplexity" || p == "pplx" {
+        return ProviderPreset {
+            name: "perplexity",
+            api_base: "https://api.perplexity.ai",
+            model: pick_model(cfg.model, "sonar"),
+            key_env: "PERPLEXITY_API_KEY",
+            alt_key_env: "PPLX_API_KEY",
+            needs_key: true,
+            max_time_secs: "12",
+        }
+    }
     if p == "ollama" {
         return ProviderPreset {
             name: "ollama",
@@ -226,6 +248,8 @@ pub fn format_provider_table() -> str needs { std.sys.Env } {
         "  deepseek    https://api.deepseek.com/v1                     model=deepseek-chat                       15s  DEEPSEEK_API_KEY (${key_flag("DEEPSEEK_API_KEY", "DIVE_API_KEY")})",
         "  together    https://api.together.xyz/v1                     model=meta-llama/Llama-3.3-70B-Instruct-Turbo 12s TOGETHER_API_KEY (${key_flag("TOGETHER_API_KEY", "DIVE_API_KEY")})",
         "  mistral     https://api.mistral.ai/v1                       model=mistral-small-latest                12s  MISTRAL_API_KEY (${key_flag("MISTRAL_API_KEY", "DIVE_API_KEY")})",
+        "  fireworks   https://api.fireworks.ai/inference/v1           model=llama-v3p3-70b-instruct             12s  FIREWORKS_API_KEY (${key_flag("FIREWORKS_API_KEY", "DIVE_API_KEY")})",
+        "  perplexity  https://api.perplexity.ai                       model=sonar                                 12s  PERPLEXITY_API_KEY (${key_flag("PERPLEXITY_API_KEY", "PPLX_API_KEY")})",
         "  xai         https://api.x.ai/v1                             model=grok-3-mini                         12s  XAI_API_KEY (${key_flag("XAI_API_KEY", "DIVE_API_KEY")})",
         "  openai      https://api.openai.com/v1                       model=gpt-4o-mini                         12s  OPENAI_API_KEY (${key_flag("OPENAI_API_KEY", "DIVE_API_KEY")})",
         "  custom      $$DIVE_API_BASE (any OpenAI-compatible URL)      model=$$DIVE_MODEL                         15s  DIVE_API_KEY (${key_flag("DIVE_API_KEY", "OPENAI_API_KEY")})",
@@ -395,6 +419,7 @@ pub fn plan_next(cfg: dive_core.DiveConfig, goal: str, context_summary: str) -> 
     if p == "openai" || p == "byok" || p == "custom" || p == "gemini" || p == "google"
         || p == "openrouter" || p == "nvidia" || p == "nim" || p == "groq"
         || p == "cerebras" || p == "deepseek" || p == "together" || p == "mistral"
+        || p == "fireworks" || p == "perplexity" || p == "pplx"
         || p == "xai" || p == "grok" || p == "sambanova" || p == "ollama" || p == "lmstudio" {
         return call_openai_byok(cfg, goal, context_summary)
     }

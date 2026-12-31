@@ -168,6 +168,14 @@ test "provider presets resolve fast endpoints and local ollama without key" {
     assert sb.name == "sambanova"
     assert sb.api_base.contains("sambanova.ai")
 
+    let fw = resolve_provider_preset(test_cfg("fireworks"))
+    assert fw.name == "fireworks"
+    assert fw.api_base.contains("api.fireworks.ai")
+
+    let pplx = resolve_provider_preset(test_cfg("perplexity"))
+    assert pplx.name == "perplexity"
+    assert pplx.api_base.contains("api.perplexity.ai")
+
     let act = parse_action_text("ACTION: window_op snap_left")
     assert act.kind == "window_op"
     assert act.value == "snap_left"

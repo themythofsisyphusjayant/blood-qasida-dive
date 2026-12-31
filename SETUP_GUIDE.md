@@ -1,22 +1,28 @@
-# Setup Guide (Linux Mint Xfce / Ubuntu X11)
+# Setup Guide (Linux Mint 22 Xfce / Ubuntu 24.04 X11)
 
-## Option 1 — Install Prebuilt `.deb`
+## Option 1 — Install Prebuilt `.deb` (Recommended)
 
-Download `blood-qasida-dive_0.3.0_amd64.deb` from GitHub Actions artifacts (or build it via `./packaging/build-deb.sh 0.3.0`), then:
+Download `blood-qasida-dive_0.8.0_amd64.deb` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/themythofsisyphusjayant/blood-qasida-dive/releases/latest), then:
 
 ```bash
-sudo apt install ./blood-qasida-dive_0.3.0_amd64.deb
+sha256sum -c --ignore-missing SHA256SUMS.txt
+sudo apt install ./blood-qasida-dive_0.8.0_amd64.deb
+sudo apt install -y wmctrl scrot xfce4-terminal mousepad pulseaudio-utils playerctl
 dive_agent doctor
-dive_ui --notch &
+dive_agent providers
+dive-hotkey &
 ```
+
+As of **v0.8.0**, `dive_agent` automatically resolves `qasida_core`, `dive_grab`, and `dive_a11y` from `$DIVE_QASIDA_BIN`, `./build/`, `/usr/local/bin/`, or `$PATH` — zero environment variables required after `.deb` installation.
 
 ## Option 2 — Build From Source
 
 ```bash
 # 1. System dependencies
 sudo apt update
-sudo apt install -y clang gcc pkg-config libgtk-3-dev curl python3 python3-venv \
-    xdotool wmctrl xdg-open scrot curl
+sudo apt install -y git clang gcc pkg-config dpkg-dev curl python3 python3-venv \
+    libgtk-3-dev libx11-dev libxext-dev libatspi2.0-dev \
+    xdotool wmctrl xdg-utils scrot
 
 # 2. Blood 0.0.28
 curl -fsSL https://blood-lang.org/install.sh | sh
@@ -27,50 +33,68 @@ python3 -m venv "$HOME/.venv/qasida"
 "$HOME/.venv/qasida/bin/pip" install --upgrade pip qasida==3.0.1
 export PATH="$HOME/.venv/qasida/bin:$PATH"
 
-# 4. Build & verify
+# 4. Build, verify & install
 git clone https://github.com/themythofsisyphusjayant/blood-qasida-dive.git
 cd blood-qasida-dive
 make all
 make verify
+make deb
+sudo apt install ./dist/blood-qasida-dive_0.8.0_amd64.deb
 ```
 
 ## Running the Native Dynamic Notch HUD (`dive_ui`)
 
 ```bash
-# Starts floating top-center GTK3 Notch (collapsed pill by default)
-./build/dive_ui --notch
-
-# Toggle expanded/collapsed programmatically
+dive-hotkey           # toggle running notch via SIGUSR1, or launch expanded drawer
+dive_ui --orb         # tiny floating mini avatar pill
+dive_ui --notch       # compact top-center pill
+dive_ui --acting --goal "Draw a house" --caption "Drawing roof"
+dive_ui --expanded    # full 840px drawer (Verify toggle, 8 chips, 20 providers)
 pkill -USR1 -x dive_ui
-
-# Quit
-# Press Escape while focused, or click the × button
 ```
 
-## Connecting an AI Provider (Optional)
+Bind `/usr/local/bin/dive-hotkey` to `Super+Space` in **Xfce Settings → Keyboard → Application Shortcuts** (works seamlessly alongside `mint-blood-suite`).
 
-By default `dive_agent` uses the offline `mock` planner so every command works with zero keys. To use a live model:
+## Connecting an AI Provider (20 Presets)
+
+By default `dive_agent` uses the offline `mock` planner so every command works with zero keys. Export either `DIVE_API_KEY` or the provider's native env var (e.g. `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `NVIDIA_API_KEY`, `FIREWORKS_API_KEY`, `PERPLEXITY_API_KEY`, `GROQ_API_KEY`, `CEREBRAS_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `OPENAI_API_KEY`):
 
 ```bash
-# BYOK OpenAI-compatible API
-export DIVE_PROVIDER=openai
-export DIVE_API_KEY="your-key"
-export DIVE_MODEL="gpt-4o-mini"
+export GEMINI_API_KEY="your-key"
+dive_agent run --provider gemini "open downloads"
 
-# Or reuse an existing local CLI subscription
+export OPENROUTER_API_KEY="your-key"
+dive_agent loop --max 4 --provider openrouter "open youtube"
+
+export NVIDIA_API_KEY="your-key"
+dive_agent run --provider nvidia "open github"
+
+# Local offline (no key needed)
+dive_agent repl --live --yes --verify --provider ollama
+dive_agent repl --live --yes --verify --provider lmstudio
+
+# Local CLI agents
 export DIVE_PROVIDER=opencode   # or: claude | codex
 ```
 
-## Optional Offline Voice Input
+Run `dive_agent providers` to view all 20 endpoints, default models, timeout guards, and key detection status.
 
-Install `whisper.cpp` (`whisper-cli`) and a GGML model at `~/.local/share/whisper/ggml-base.en.bin`, then bind an Xfce global shortcut (e.g. `Super+Shift+D`) to:
+## Optional Offline Voice Streaming & Local TTS
+
+Install `whisper.cpp` (`whisper-cli`) with a GGML model at `~/.local/share/whisper/ggml-base.en.bin` (and optionally `speech-dispatcher` / `espeak-ng` for spoken feedback):
 
 ```bash
-/path/to/blood-qasida-dive/scripts/voice_stream.sh
+# Single-shot 4s capture
+/usr/local/share/blood-qasida-dive/scripts/voice_stream.sh --live
+
+# Continuous streaming pipe with TTS "quiet"/"shush" interrupt
+/usr/local/share/blood-qasida-dive/scripts/voice_stream.sh --stream --live --tts
 ```
 
 ## Troubleshooting
 
-- **`qasida_bin: unavailable`**: Run from the repo root, or set `export DIVE_QASIDA_BIN=/usr/local/bin/qasida_core`.
 - **`BLOCKED (high)`**: Expected under `--live` for `type`, `click`, `alt+F4`, `ctrl+w`. Pass `--yes` only after verifying the target window.
-- **`POINTER unavailable`**: Ensure `DISPLAY` is set and `xdotool` is installed.
+- **`POINTER unavailable`**: Ensure `DISPLAY` is set (X11 session) and `xdotool` is installed.
+- **`A11Y_UNAVAILABLE`**: Normal on minimal X11/headless sessions without `at-spi2-core` running; `dive_agent` falls back cleanly to `wmctrl` window trees.
+- **`stall_guard: <provider> timed out`**: Provider exceeded its fast timeout guard (6–15s); switch to `cerebras`/`groq`/`ollama` or check network/API key.
+- **Uninstall:** `sudo apt remove blood-qasida-dive`

@@ -117,12 +117,16 @@ echo "=== 7. Pointer context (best-effort on headless DISPLAY) ==="
 echo "=== 8. v0.3.0 persistent worker IPC bench ==="
 "$DIVE" bench 20
 
-echo "=== 9. v0.7.0 18 API presets, framed warm REPL, steer-exec --stdin + TTS quiet, warm MIT-SHM ==="
+echo "=== 9. v0.8.0 20 API presets, framed warm REPL, loop, steer-exec --stdin + TTS quiet, warm MIT-SHM ==="
 PROV_OUT="$("$DIVE" providers)"
-for p in ollama lmstudio gemini openrouter nvidia groq cerebras sambanova deepseek together mistral xai openai custom; do
+for p in ollama lmstudio gemini openrouter nvidia groq cerebras sambanova fireworks perplexity deepseek together mistral xai openai custom; do
     echo "$PROV_OUT" | grep -q "$p"
 done
-echo "18 provider presets: OK"
+echo "20 provider presets: OK"
+LOOP_OUT="$("$DIVE" loop --max 3 "open youtube")"
+echo "$LOOP_OUT"
+echo "$LOOP_OUT" | grep -q "LOOP_DONE"
+echo "bounded multi-turn loop: OK"
 FRAMED_OUT="$(printf 'RUN\t0\t0\t1\tmock\topen downloads\nCMD\tsteer\nCMD\tproviders\nquit\n' | "$DIVE" repl --framed)"
 echo "$FRAMED_OUT" | grep -q "READY"
 echo "$FRAMED_OUT" | grep -q "END_REPLY"
